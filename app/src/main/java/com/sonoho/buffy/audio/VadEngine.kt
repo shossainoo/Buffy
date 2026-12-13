@@ -1,0 +1,210 @@
+package com.sonoho.buffy.audio
+
+import com.sonoho.buffy.sim.BuffyEngine
+import com.sonoho.buffy.sim.Constants
+import kotlin.math.min
+import kotlin.math.sqrt
+
+sealed interface VadStepResult {
+    data class Listening(val micLevel: Float, val rms: Float) : VadStepResult
+    data class UtteranceReady(val pcm: ShortArray) : VadStepResult
+    data object TimeoutNoSpeech : VadStepResult
+    data object ShortUtteranceIgnored : VadStepResult
+}
+
+/**
+ * Pure Kotlin Voice Activity Detector matching Section 6.3:
+ * - Calibrates noise floor from first 300 ms
+ * - Speech starts when RMS > max(0.0255, 3 * floor) for >= 80 ms
+ * - Keeps 250 ms pre-roll
+ * - Ends after 1.05 s below threshold
+ * - Hard cap 8 s
+ * - Ignores utterances < 250 ms
+ * - Listen timeout 5.5 s if no speech started
+ */
+class VadEngine(
+    private val sampleRate: Int = Constants.AUDIO_SAMPLE_RATE,
+    private val frameMs: Int = Constants.AUDIO_FRAME_MS
+) {
+    private val frameSamples = (sampleRate * frameMs) / 1000
+    private val noiseFloorFrames = Constants.VAD_NOISE_FLOOR_MS / frameMs // 15
+    private val startHoldFrames = Constants.VAD_START_HOLD_MS / frameMs // 4
+    private val preRollFrames = (Constants.VAD_PRE_ROLL_MS + frameMs - 1) / frameMs // 13
+    private val silenceEndMs = (Constants.VAD_SILENCE_END_SEC * 1000f).toInt() // 1050
+    private val listenTimeoutMs = (Constants.VAD_LISTEN_TIMEOUT_SEC * 1000f).toInt() // 5500
+    private val hardCapSamples = (sampleRate * (Constants.VAD_HARD_CAP_MS / 1000f)).toInt()
+    private val minUtteranceSamples = (sampleRate * (Constants.VAD_MIN_UTTERANCE_MS / 1000f)).toInt()
+
+    private val preRoll = ArrayDeque<ShortArray>(preRollFrames + 2)
+    private val pendingStartFrames = ArrayList<ShortArray>(startHoldFrames + 1)
+    private val capturedSamples = ArrayList<Short>(hardCapSamples)
+
+    private var frameCount = 0
+    private var floorSum = 0f
+    private var noiseFloor = 0f
+    private var floorReady = false
+
+    private var speechStarted = false
+    private var triggerCount = 0
+    private var silenceElapsedMs = 0
+    private var listenElapsedMs = 0
+    private var activeSpeechSamples = 0
+    private var micLevel = 0f
+    private var completed = false
+
+    fun reset() {
+        preRoll.clear()
+        pendingStartFrames.clear()
+        capturedSamples.clear()
+        frameCount = 0
+        floorSum = 0f
+        noiseFloor = 0f
+        floorReady = false
+        speechStarted = false
+        triggerCount = 0
+        silenceElapsedMs = 0
+        listenElapsedMs = 0
+        activeSpeechSamples = 0
+        micLevel = 0f
+        completed = false
+    }
+
+    fun processFrame(frame: ShortArray): VadStepResult {
+        if (completed || frame.isEmpty()) {
+            return VadStepResult.Listening(micLevel, 0f)
+        }
+
+        val rms = computeRms(frame)
+        micLevel = updateMicLevel(micLevel, rms)
+        frameCount++
+
+        if (!floorReady) {
+            floorSum += rms
+            if (frameCount >= noiseFloorFrames) {
+                noiseFloor = floorSum / frameCount
+                floorReady = true
+            }
+            pushPreRoll(frame)
+            listenElapsedMs += frameMs
+            return VadStepResult.Listening(micLevel, rms)
+        }
+
+        val threshold = maxOf(Constants.VAD_MIN_RMS, Constants.VAD_FLOOR_MULTIPLIER * noiseFloor)
+
+        if (!speechStarted) {
+            listenElapsedMs += frameMs
+            if (rms > threshold) {
+                pendingStartFrames.add(frame.copyOf())
+                if (pendingStartFrames.size >= startHoldFrames) {
+                    speechStarted = true
+                    triggerCount++
+                    // Pre-roll frames before the start hold frames
+                    for (pre in preRoll) {
+                        appendCaptured(pre)
+                    }
+                    preRoll.clear()
+                    for (pending in pendingStartFrames) {
+                        appendCaptured(pending)
+                        activeSpeechSamples += pending.size
+                    }
+                    pendingStartFrames.clear()
+                    silenceElapsedMs = 0
+                    if (capturedSamples.size >= hardCapSamples) {
+                        return finishCapture()
+                    }
+                }
+            } else {
+                for (pending in pendingStartFrames) {
+                    pushPreRoll(pending)
+                }
+                pendingStartFrames.clear()
+                pushPreRoll(frame)
+                if (listenElapsedMs >= listenTimeoutMs) {
+                    completed = true
+                    return VadStepResult.TimeoutNoSpeech
+                }
+            }
+            return VadStepResult.Listening(micLevel, rms)
+        }
+
+        // Speech already active
+        appendCaptured(frame)
+        if (rms > threshold) {
+            silenceElapsedMs = 0
+            activeSpeechSamples += frame.size
+        } else {
+            silenceElapsedMs += frameMs
+        }
+
+        if (capturedSamples.size >= hardCapSamples || silenceElapsedMs >= silenceEndMs) {
+            return finishCapture()
+        }
+        return VadStepResult.Listening(micLevel, rms)
+    }
+
+    /**
+     * Flushes currently captured audio when user taps Audio to stop early.
+     * Returns null if nothing meaningful was captured.
+     */
+    fun flushManualStop(): ShortArray? {
+        if (!speechStarted) {
+            if (pendingStartFrames.isEmpty()) return null
+            for (pre in preRoll) appendCaptured(pre)
+            for (pending in pendingStartFrames) {
+                appendCaptured(pending)
+                activeSpeechSamples += pending.size
+            }
+            pendingStartFrames.clear()
+        }
+        completed = true
+        return if (activeSpeechSamples >= minUtteranceSamples && capturedSamples.isNotEmpty()) {
+            capturedSamples.toShortArray()
+        } else {
+            null
+        }
+    }
+
+    private fun finishCapture(): VadStepResult {
+        completed = true
+        if (activeSpeechSamples < minUtteranceSamples || capturedSamples.isEmpty()) {
+            return VadStepResult.ShortUtteranceIgnored
+        }
+        return VadStepResult.UtteranceReady(capturedSamples.toShortArray())
+    }
+
+    private fun pushPreRoll(frame: ShortArray) {
+        if (preRoll.size >= preRollFrames) {
+            preRoll.removeFirst()
+        }
+        preRoll.addLast(frame.copyOf())
+    }
+
+    private fun appendCaptured(frame: ShortArray) {
+        val remaining = hardCapSamples - capturedSamples.size
+        if (remaining <= 0) return
+        val take = min(remaining, frame.size)
+        for (i in 0 until take) {
+            capturedSamples.add(frame[i])
+        }
+    }
+
+    companion object {
+        fun computeRms(frame: ShortArray): Float {
+            if (frame.isEmpty()) return 0f
+            var sumSq = 0.0
+            for (s in frame) {
+                val n = s / 32768.0
+                sumSq += n * n
+            }
+            return sqrt(sumSq / frame.size).toFloat()
+        }
+
+        fun updateMicLevel(prev: Float, rms: Float): Float {
+            return prev * 0.65f + BuffyEngine.clamp(rms * 5.5f, 0f, 1f) * 0.35f
+        }
+
+        fun updateVoiceAmp(prev: Float, envAmp: Float): Float {
+            return prev * 0.4f + BuffyEngine.clamp(envAmp, 0f, 1f) * 0.6f
+        }
+    }
+}

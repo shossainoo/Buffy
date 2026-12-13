@@ -1,0 +1,144 @@
+package com.sonoho.buffy.audio
+
+import com.sonoho.buffy.sim.BuffyEngine
+import com.sonoho.buffy.sim.Constants
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
+
+class VadEngineTest {
+
+    private val frameSamples = Constants.AUDIO_FRAME_SAMPLES // 882 (20 ms at 44100 Hz)
+
+    private fun silenceFrame(): ShortArray = ShortArray(frameSamples)
+
+    private fun noiseFrame(amp: Float, rng: Random): ShortArray =
+        ShortArray(frameSamples) { ((rng.nextFloat() * 2f - 1f) * amp * 32767f).roundToInt().toShort() }
+
+    private fun toneFrame(freqHz: Float, amp: Float, frameIdx: Int): ShortArray {
+        val sr = Constants.AUDIO_SAMPLE_RATE
+        val offset = frameIdx * frameSamples
+        return ShortArray(frameSamples) { i ->
+            val s = sin(2.0 * PI * freqHz * (offset + i) / sr) * amp
+            (s * 32767.0).roundToInt().toShort()
+        }
+    }
+
+    @Test
+    fun `silence and noise-floor-level noise never trigger`() {
+        val vad = VadEngine()
+        // 4 seconds of pure silence
+        repeat(200) {
+            val res = vad.processFrame(silenceFrame())
+            assertTrue("Silence must stay Listening, got $res", res is VadStepResult.Listening)
+        }
+
+        // Reset and feed steady noise floor (~0.01 RMS < 0.0255 min threshold and <= 3x floor)
+        vad.reset()
+        val rng = Random(123)
+        repeat(200) {
+            val res = vad.processFrame(noiseFrame(0.015f, rng))
+            assertTrue("Noise-floor signal must not trigger utterance, got $res", res is VadStepResult.Listening)
+        }
+    }
+
+    @Test
+    fun `1s tone burst triggers exactly once with pre-roll included`() {
+        val vad = VadEngine()
+        var triggers = 0
+        var captured: ShortArray? = null
+
+        // 400 ms initial silence (includes 300 ms floor calibration + pre-roll)
+        repeat(20) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) {
+                triggers++
+                captured = res.pcm
+            }
+        }
+        // 1000 ms tone burst (50 frames of 20 ms)
+        repeat(50) { idx ->
+            val res = vad.processFrame(toneFrame(300f, 0.45f, idx))
+            if (res is VadStepResult.UtteranceReady) {
+                triggers++
+                captured = res.pcm
+            }
+        }
+        // 1200 ms trailing silence (> 1.05 s silence end)
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) {
+                triggers++
+                captured = res.pcm
+            }
+        }
+
+        assertEquals("Expected exactly 1 utterance trigger", 1, triggers)
+        val pcm = captured!!
+        // Should include 1.0s tone + 1.05s trailing silence + pre-roll (250ms = ~11025 samples)
+        val preRollSamples = 12 * frameSamples
+        val toneSamples = 50 * frameSamples
+        assertTrue(
+            "Captured length ${pcm.size} must include pre-roll + tone (${preRollSamples + toneSamples})",
+            pcm.size >= preRollSamples + toneSamples
+        )
+        // Verify pre-roll begins with silence before the tone starts
+        val headRms = VadEngine.computeRms(pcm.copyOfRange(0, frameSamples))
+        assertTrue("Pre-roll head should be quiet ($headRms)", headRms < 0.01f)
+    }
+
+    @Test
+    fun `8 second hard cap triggers even on continuous speech`() {
+        val vad = VadEngine()
+        // 300 ms floor calibration (15 frames)
+        repeat(15) {
+            vad.processFrame(silenceFrame())
+        }
+        var captured: ShortArray? = null
+        // Feed 10 seconds of continuous tone (500 frames)
+        for (i in 0 until 500) {
+            val res = vad.processFrame(toneFrame(250f, 0.5f, i))
+            if (res is VadStepResult.UtteranceReady) {
+                captured = res.pcm
+                break
+            }
+        }
+        assertTrue("Expected 8s hard cap to fire", captured != null)
+        val maxSamples = Constants.AUDIO_SAMPLE_RATE * 8
+        assertTrue("Captured ${captured!!.size} must be <= $maxSamples", captured.size <= maxSamples)
+        assertTrue("Captured ${captured.size} should be close to 8s", captured.size >= maxSamples - frameSamples)
+    }
+
+    @Test
+    fun `envelope to mouth mapping is monotonic`() {
+        val levels = floatArrayOf(0f, 0.15f, 0.35f, 0.6f, 0.85f, 1.0f)
+        val openings = FloatArray(levels.size)
+
+        for (idx in levels.indices) {
+            val engine = BuffyEngine(random = Random(1)).apply {
+                muted = false
+                initClock(0.0)
+                setVoiceSpeaking("test", isMuted = false)
+                updateVoiceOutputAmplitude(levels[idx])
+            }
+            var t = 0.0
+            repeat(25) {
+                t += 0.016
+                engine.step(0.016f, t)
+            }
+            openings[idx] = engine.pose.mouthOpen
+        }
+
+        for (i in 1 until openings.size) {
+            assertTrue(
+                "Mouth opening must increase monotonically: open[${i - 1}]=${openings[i - 1]} -> open[$i]=${openings[i]}",
+                openings[i] >= openings[i - 1]
+            )
+        }
+        assertTrue("Peak envelope should open mouth significantly (${openings.last()})", openings.last() > 0.7f)
+    }
+}
