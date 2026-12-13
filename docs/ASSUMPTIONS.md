@@ -3,7 +3,7 @@
 1. **Source File Selection**: `grep -rl speakBuffyRobotic --include=*.html .` found a single matching file: `Buffy.html` (2134 lines), which also contains `buffy_sz_v2`. `Buffy.html` is never modified.
 2. **Android SDK & Build Toolchain**:
    - Installed Android SDK into `/home/codespace/Android/Sdk` via official `commandlinetools-linux-17093898_latest.zip` using JDK 21.
-   - `compileSdk = 36` or `37` (verified installed platforms `android-36` and `android-37.0` and `build-tools/37.0.0`), `minSdk = 26`, `targetSdk = 36` (or `37`, matching latest stable compileSdk).
+   - `compileSdk = 37.2` (Android 17 platform `platforms/android-37.2`, required by Compose BOM `2026.12.00` / Compose `1.13.1`), `minSdk = 26`, `targetSdk = 36` (also verified `platforms/android-36` and `build-tools/37.0.0`).
    - Gradle 9.x + AGP 9.x with Built-in Kotlin + Compose Compiler plugin + Version Catalog (`gradle/libs.versions.toml`).
 3. **Typography (`Noto Sans Bengali`)**:
    - Bundled official OFL `NotoSansBengali-Regular.ttf` and `NotoSansBengali-Bold.ttf` (from `notofonts/noto-fonts`) in `app/src/main/res/font/` and wired a custom `FontFamily` into Material 3 `Typography` so Bengali never falls back to tofu across devices.

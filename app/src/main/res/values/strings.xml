@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Buffy</string>
+    <string name="brand_name">Buffy</string>
+
+    <!-- Topbar & Settings -->
+    <string name="cd_settings">সেটিংস</string>
+    <string name="cd_gyro">জাইরোস্কোপ সেন্সর</string>
+    <string name="cd_sound_on">Sound on</string>
+    <string name="cd_sound_off">Sound off</string>
+    <string name="settings_title">সেটিংস</string>
+    <string name="settings_reset">রিসেট</string>
+    <string name="settings_buffy_size">Buffy সাইজ</string>
+    <string name="settings_ball_size">বলের সাইজ</string>
+    <string name="settings_voice_mode">ভয়েস মোড</string>
+    <string name="voice_mode_echo">Echo</string>
+    <string name="voice_mode_speech">Speech</string>
+
+    <!-- Bottom dock buttons -->
+    <string name="btn_jump">লাফ</string>
+    <string name="btn_dance">নাচ</string>
+    <string name="btn_wave">হাত</string>
+    <string name="btn_sleep">ঘুম</string>
+    <string name="btn_football">ফুটবল</string>
+    <string name="btn_dual">Dual</string>
+    <string name="btn_audio">Audio</string>
+
+    <!-- Icon emojis -->
+    <string name="icon_sound_on">🔊</string>
+    <string name="icon_sound_off">🔇</string>
+
+    <!-- Core Bengali / Bilingual bubbles verbatim -->
+    <string name="msg_initial_greeting">হাই! আমি Buffy 👋 আমাকে ট্যাপ করো!</string>
+    <string name="msg_sleep_default">zzz… শুভ রাত্রি 🌙</string>
+    <string name="msg_sleep_auto">zzz… ঘুমিয়ে পড়লাম 🌙</string>
+    <string name="msg_sleep_resume">zzz… আবার ঘুম 🌙</string>
+    <string name="msg_wake">ভালো ঘুম হলো! 😄</string>
+    <string name="msg_jump">বুইং! 🦘</string>
+    <string name="msg_dance">চলো নাচি! 🎵</string>
+    <string name="msg_wave">হাই হাই! 👋</string>
+    <string name="msg_football_start">চলো ফুটবল খেলি! ⚽</string>
+    <string name="msg_football_idle">ফুটবল খেলছি! ⚽</string>
+    <string name="msg_football_end">খেলা শেষ! দারুণ হলো 😄</string>
+    <string name="msg_dual_start">ডুয়াল ম্যাচ শুরু! দুজনে মিলে খেলছি 🎀⚽</string>
+    <string name="msg_dual_end">সিঙ্গেল ম্যাচ চলছে! ⚽</string>
+    <string name="msg_dual_bump">ধাক্কা লাগলো! বল ধরো! 🏃⚽</string>
+    <string name="msg_hard_shot">জোরে শট! ⚽🔥</string>
+    <string name="msg_soft_pass">হালকা পাস! ⚽</string>
+    <string name="msg_mute_off">শব্দ বন্ধ। Sound off. 🔇</string>
+    <string name="msg_mute_on">শব্দ চালু। Sound on. 🔊</string>
+    <string name="msg_tumble_land">ওহো! কাত হয়ে গেলাম! 😮</string>
+    <string name="msg_tumble_upright">সোজা হচ্ছি! 😮</string>
+    <string name="msg_tumble_recover">উফ! ঠিক আছি 😄</string>
+    <string name="msg_gyro_live">জাইরোস্কোপ চালু! ফোন কাত করে দেখো 📱</string>
+    <string name="msg_gyro_enabled">সেন্সর চালু করা হয়েছে! ফোন কাত করে দেখো 📱</string>
+    <string name="msg_gyro_denied">সেন্সর অনুমতি পাওয়া যায়নি।</string>
+
+    <!-- Voice & Permissions -->
+    <string name="msg_listening">শুনছি… কিছু বলো! 🎙️</string>
+    <string name="msg_echo_speaking">শুনলাম! এবার আমি বলি 🤖</string>
+    <string name="msg_mic_denied">মাইক অনুমতি ছাড়া শুনতে পারবো না 🎙️</string>
+    <string name="msg_volume_zero">ভলিউম বাড়াও 🔊</string>
+    <string name="msg_mic_unavailable">মাইক্রোফোন চালু করা যায়নি 🎙️</string>
+    <string name="msg_mic_read_error">মাইক্রোফোন থেকে অডিও পড়া যায়নি 🎙️</string>
+    <string name="msg_audio_focus_denied">অডিও ফোকাস পাওয়া যায়নি 🔇</string>
+    <string name="msg_playback_error">অডিও চালানো যায়নি 🤖</string>
+    <string name="msg_self_test_running">অডিও সেল্ফ-টেস্ট চলছে 🤖</string>
+
+    <string name="perm_mic_rationale_title">মাইক্রোফোন অনুমতি প্রয়োজন</string>
+    <string name="perm_mic_rationale_body">Buffy তোমার কথা শুনে রোবট-বেবি ভয়েসে আবার বলার জন্য মাইক্রোফোন ব্যবহার করে। কোনো অডিও ফোনের বাইরে পাঠানো হয় না।</string>
+    <string name="perm_mic_allow">অনুমতি দাও</string>
+    <string name="perm_mic_cancel">পরে</string>
+    <string name="perm_mic_settings_title">সেটিংস থেকে মাইক চালু করো</string>
+    <string name="perm_mic_settings_body">মাইক অনুমতি স্থায়ীভাবে বন্ধ রয়েছে। Buffy-র সাথে কথা বলতে অ্যাপ সেটিংস থেকে মাইক্রোফোন অনুমতি চালু করো।</string>
+    <string name="perm_mic_open_settings">সেটিংস খোলো</string>
+</resources>
