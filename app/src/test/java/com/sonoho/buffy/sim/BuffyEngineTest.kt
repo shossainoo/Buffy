@@ -103,28 +103,39 @@ class BuffyEngineTest {
         val engine = BuffyEngine(random = Random(5))
         engine.initClock(1.0)
 
-        // Small tilt (30 deg) must NOT trigger (< 40 deg)
+        // Small tilt (30 deg) must NOT trigger (< 45 deg) even when held
         engine.evaluateSensorState(30f, null, null, 2.0)
+        engine.evaluateSensorState(30f, null, null, 2.4)
         assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
         assertEquals(Mode.IDLE, engine.mode)
 
-        // Large tilt right via accelerometer (-accelX / abs(accelY) -> > 40 deg)
-        engine.evaluateSensorState(null, -9.8f, 0.5f, 3.0)
+        // Brief spike > 45 deg (< 280 ms hold) must NOT trigger tumble
+        engine.evaluateSensorState(null, -9.8f, 0.5f, 2.90)
+        assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
+        assertEquals(Mode.IDLE, engine.mode)
+
+        // Sustained large tilt right via accelerometer (>= 280 ms hold) -> LAND_RIGHT & TUMBLE
+        engine.evaluateSensorState(null, -9.8f, 0.5f, 3.20)
         assertEquals(SensorOrientationState.LAND_RIGHT, engine.sensorState)
         assertEquals(Mode.TUMBLE, engine.mode)
 
-        // Hysteresis keeps LAND_RIGHT at 25 deg (> 20 deg)
-        engine.evaluateSensorState(25f, null, null, 4.0)
+        // Exit hysteresis keeps LAND_RIGHT at 25 deg (> 18 deg) even when held
+        engine.evaluateSensorState(25f, null, null, 3.80)
+        engine.evaluateSensorState(25f, null, null, 4.15)
         assertEquals(SensorOrientationState.LAND_RIGHT, engine.sensorState)
 
-        // Cooldown blocks reset within 0.7s
-        engine.evaluateSensorState(5f, null, null, 4.1)
-        //Wait: lastSensorTriggerSec was 3.0, so 4.1 > 3.7 succeeds; test 0.7s cooldown explicitly:
-        engine.evaluateSensorState(-50f, null, null, 4.3)
+        // Return to upright (< 18 deg) held for >= 280 ms switches to PORTRAIT at 4.60
+        engine.evaluateSensorState(5f, null, null, 4.30)
+        engine.evaluateSensorState(5f, null, null, 4.60)
+        assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
+
+        // Cooldown (0.7s since 4.60) blocks trigger at 5.20 even after 280 ms hold
+        engine.evaluateSensorState(-50f, null, null, 4.80)
+        engine.evaluateSensorState(-50f, null, null, 5.20)
         assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState) // blocked by 0.7s cooldown
 
-        // After cooldown (>0.7s), -50 deg triggers LAND_LEFT
-        engine.evaluateSensorState(-50f, null, null, 5.0)
+        // After cooldown (> 0.7s since 4.60), sustained -50 deg triggers LAND_LEFT
+        engine.evaluateSensorState(-50f, null, null, 5.35)
         assertEquals(SensorOrientationState.LAND_LEFT, engine.sensorState)
         assertTrue(abs(engine.sensorTiltNorm) > 0.7f)
     }
@@ -235,11 +246,13 @@ class BuffyEngineTest {
         val engine = BuffyEngine(random = Random(2))
         engine.initClock(0.0)
         engine.evaluateSensorState(55f, null, null, 1.0)
+        engine.evaluateSensorState(55f, null, null, 1.32)
         assertEquals(SensorOrientationState.LAND_RIGHT, engine.sensorState)
-        engine.syncSensorStateToNeutral(1.2)
+        engine.syncSensorStateToNeutral(1.5)
         assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
         // Settling at 0 deg after screen rotated must NOT trigger another tumble
         engine.evaluateSensorState(0f, null, null, 2.5)
+        engine.evaluateSensorState(0f, null, null, 2.9)
         assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
     }
 
@@ -604,10 +617,110 @@ class BuffyEngineTest {
         }
         engine.applyLinearAcceleration(14f, 3f, t + 0.02)
         engine.applyLinearAcceleration(-14f, -3f, t + 0.06)
-        engine.applyLinearAcceleration(13f, 2f, t + 0.10)
+        engine.applyLinearAcceleration(14f, 2f, t + 0.10)
         engine.step(0.016f, t + 0.12)
         assertEquals(Mode.CONFUSED, engine.mode)
         assertTrue(engine.b2.confusedT > 0f)
         assertEquals(EyeVariant.DIZZY_SPIRAL, engine.pose.b2Eye)
+    }
+
+    @Test
+    fun `voice listen and talk modes never get cancelled by shake or orientation tilt`() {
+        var stopRequested = 0
+        val bridge = object : SimUiBridge {
+            override fun onSay(text: String, durationMs: Long) = Unit
+            override fun onSleepChanged(asleep: Boolean) = Unit
+            override fun onFootballChanged(active: Boolean) = Unit
+            override fun onDualChanged(active: Boolean) = Unit
+            override fun onStopVoiceRequested() { stopRequested++ }
+        }
+        val engine = BuffyEngine(uiBridge = bridge, random = Random(91))
+        engine.initClock(0.0)
+        engine.sensorLive = true
+
+        engine.setVoiceListening()
+        assertEquals(Mode.LISTEN, engine.mode)
+        engine.evaluateSensorState(60f, null, null, 0.1)
+        engine.evaluateSensorState(60f, null, null, 0.5)
+        engine.onConfirmedShake(18f, 4f, 0f, 0.6)
+        engine.applyLinearAcceleration(18f, 4f, 0.7)
+        engine.triggerConfused(0.8)
+        engine.triggerOrientationTumble(1, true)
+        assertEquals(Mode.LISTEN, engine.mode)
+        assertEquals("LISTEN mode must never trigger onStopVoiceRequested from sensors", 0, stopRequested)
+
+        engine.setVoiceSpeaking("hello", isMuted = false)
+        assertEquals(Mode.TALK, engine.mode)
+        engine.evaluateSensorState(-60f, null, null, 1.0)
+        engine.evaluateSensorState(-60f, null, null, 1.5)
+        engine.onConfirmedShake(-18f, 3f, 0f, 1.6)
+        assertEquals(Mode.TALK, engine.mode)
+        assertEquals("TALK mode must never trigger onStopVoiceRequested from sensors", 0, stopRequested)
+    }
+
+    @Test
+    fun `drop height tiers separate safe low drop, medium bump, and high fall crash`() {
+        val engine = BuffyEngine(random = Random(97))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -140f, right = 380f, top = -220f, buffyCeilY = -240f)
+
+        // 1. Safe Low Drop (< 35% of 240 -> -55f): lands softly to IDLE without CRASH
+        var t = 0.0
+        engine.onBuffyHoldStart(1L, 120f, 140f, 0.0)
+        t += 0.016; engine.step(0.016f, t)
+        engine.onBuffyHoldRelease(1L, 32.0)
+        var sawCrashLow = false
+        repeat(60) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.mode == Mode.CRASH) sawCrashLow = true
+        }
+        assertFalse("Low drop (<35%) must NOT trigger crash", sawCrashLow)
+        assertEquals(Mode.IDLE, engine.mode)
+
+        // 2. Medium Bump (35%-60% height -> -108f = 45%, held steady then gently released): tiny rebound, NOT hurt/crash
+        engine.onBuffyHoldStart(2L, 120f, 140f, t * 1000.0)
+        engine.onBuffyHoldMove(2L, 120f, 80f, t * 1000.0 + 32.0) // targetY = -108f (45% of 240)
+        repeat(10) {
+            t += 0.016
+            engine.step(0.016f, t)
+            engine.onBuffyHoldMove(2L, 120f, 80f, t * 1000.0)
+        }
+        engine.onBuffyHoldRelease(2L, t * 1000.0 + 16.0)
+        var sawCrashMed = false
+        var sawMediumRebound = false
+        var prevY = engine.y
+        repeat(80) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.mode == Mode.CRASH) sawCrashMed = true
+            if (prevY == 0f && engine.y < -1f && engine.vy < 0f) sawMediumRebound = true
+            prevY = engine.y
+        }
+        assertFalse("Medium drop (45%) must NOT trigger hurt/crash", sawCrashMed)
+        assertTrue("Medium drop should produce a gentle rebound", sawMediumRebound)
+        assertEquals(Mode.IDLE, engine.mode)
+
+        // 3. Fast downward floor slam (< 60% height but impact >= hurtSpeed 600): DOES crash (😵)
+        var slamMs = t * 1000.0
+        engine.onBuffyHoldStart(3L, 120f, 140f, slamMs)
+        slamMs += 16.0; t += 0.016
+        engine.onBuffyHoldMove(3L, 120f, 100f, slamMs)
+        engine.step(0.016f, t)
+        // Slam quickly toward floor within ~32ms
+        slamMs += 16.0; t += 0.016
+        engine.onBuffyHoldMove(3L, 120f, 220f, slamMs)
+        engine.step(0.016f, t)
+        slamMs += 16.0; t += 0.016
+        engine.onBuffyHoldMove(3L, 120f, 260f, slamMs)
+        engine.step(0.016f, t)
+        engine.onBuffyHoldRelease(3L, slamMs + 8.0)
+        var sawSlamCrash = false
+        repeat(60) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.mode == Mode.CRASH && engine.pose.eye == EyeVariant.CRASH_X) sawSlamCrash = true
+        }
+        assertTrue("Fast downward slam should trigger floor crash (CRASH_X)", sawSlamCrash)
     }
 }

@@ -36,5 +36,7 @@ interface BuffyVoice {
 
 interface SoundFx : SimSoundBridge {
     fun setMuted(muted: Boolean)
+    fun onPause() {}
+    fun onResume() {}
     fun release()
 }

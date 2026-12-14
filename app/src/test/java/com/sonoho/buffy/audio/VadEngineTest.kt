@@ -277,4 +277,18 @@ class VadEngineTest {
         }
         assertTrue("Expected adaptive floor recovery to capture normal speech", captured != null)
     }
+
+    @Test
+    fun `vad ignores early silence auto-stop during first 700ms of recording`() {
+        val vad = VadEngine()
+        // Feed 160ms of noise burst then silence up to 660ms total: must NEVER cut off at 180-220ms
+        repeat(8) { idx ->
+            val res = vad.processFrame(toneFrame(320f, 0.08f, idx))
+            assertTrue("Must keep Listening during burst ($res)", res is VadStepResult.Listening)
+        }
+        repeat(25) {
+            val res = vad.processFrame(silenceFrame())
+            assertTrue("Must not finalize/cut off before 700ms ($res)", res is VadStepResult.Listening)
+        }
+    }
 }

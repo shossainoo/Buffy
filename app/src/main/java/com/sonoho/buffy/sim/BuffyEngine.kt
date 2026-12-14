@@ -21,6 +21,9 @@ import com.sonoho.buffy.sim.Constants.BUFFY_MIN_SEP_Y
 import com.sonoho.buffy.sim.Constants.BUFFY_STEP_PX
 import com.sonoho.buffy.sim.Constants.DEFAULT_BALL_PCT
 import com.sonoho.buffy.sim.Constants.DEFAULT_BUFFY_PX
+import com.sonoho.buffy.sim.Constants.DROP_HURT_RATIO
+import com.sonoho.buffy.sim.Constants.DROP_HURT_SPEED
+import com.sonoho.buffy.sim.Constants.DROP_SAFE_RATIO
 import com.sonoho.buffy.sim.Constants.FLOOR_Y
 import com.sonoho.buffy.sim.Constants.G
 import com.sonoho.buffy.sim.Constants.IDLE_MESSAGES
@@ -57,6 +60,8 @@ import com.sonoho.buffy.sim.Constants.PHYSICS_SUBSTEPS
 import com.sonoho.buffy.sim.Constants.POKE_MESSAGES
 import com.sonoho.buffy.sim.Constants.RAD_TO_DEG
 import com.sonoho.buffy.sim.Constants.SENSOR_COOLDOWN_SEC
+import com.sonoho.buffy.sim.Constants.SHAKE_COOLDOWN_MS
+import com.sonoho.buffy.sim.Constants.SHAKE_THRESHOLD_MS2
 import com.sonoho.buffy.sim.Constants.SPRING_D_BALL_SQ
 import com.sonoho.buffy.sim.Constants.SPRING_D_BOW
 import com.sonoho.buffy.sim.Constants.SPRING_D_KICK
@@ -73,6 +78,7 @@ import com.sonoho.buffy.sim.Constants.SPRING_K_REDUCED
 import com.sonoho.buffy.sim.Constants.SYLLABLE_PULSE_MIN_GAP_SEC
 import com.sonoho.buffy.sim.Constants.SYLLABLE_PULSE_THRESH
 import com.sonoho.buffy.sim.Constants.TILT_HIGH_DEG
+import com.sonoho.buffy.sim.Constants.TILT_HOLD_SEC
 import com.sonoho.buffy.sim.Constants.TILT_LOW_DEG
 import com.sonoho.buffy.sim.Constants.TILT_NORM_MAX_DEG
 import com.sonoho.buffy.sim.Constants.VOCAL_HOP_PROB
@@ -206,6 +212,15 @@ class BuffyEngine(
     var lastSensorTriggerSec: Double = -10.0
     private var lastShakeHopSec: Double = -10.0
     private var lastLinearAccelSec: Double = -1.0
+    private var pendingTiltState: SensorOrientationState? = null
+    private var pendingTiltStartSec: Double = -1.0
+
+    fun isVoiceModeActive(): Boolean = mode == Mode.LISTEN || mode == Mode.TALK
+
+    fun clearPendingTilt() {
+        pendingTiltState = null
+        pendingTiltStartSec = -1.0
+    }
 
     var bounds: Bounds = Bounds()
 
@@ -585,8 +600,13 @@ class BuffyEngine(
         rawTargetY = clamp(rawTargetY, bounds.buffyCeilY, 0f)
         val ivx = (rawTargetX - holdTargetX) / dtS
         val ivy = (rawTargetY - holdTargetY) / dtS
-        holdVx = holdVx * 0.45f + ivx * 0.55f
-        holdVy = holdVy * 0.45f + ivy * 0.55f
+        holdVx = holdVx * 0.4f + ivx * 0.6f
+        holdVy = when {
+            rawTargetY >= 0f && holdTargetY >= 0f && holdVy > 0f ->
+                holdVy * exp((-6f * dtS).toDouble()).toFloat()
+            holdVy * ivy < 0f -> holdVy * 0.2f + ivy * 0.8f
+            else -> holdVy * 0.4f + ivy * 0.6f
+        }
         holdTargetX = rawTargetX
         holdTargetY = rawTargetY
         holdPeakY = min(holdPeakY, holdTargetY)
@@ -598,12 +618,9 @@ class BuffyEngine(
         holdPointerId = -1L
         touchActivity()
         vxBuffy = clamp(holdVx * 0.72f, -680f, 680f)
-        var releaseVy = clamp(holdVy * 0.72f, -620f, 780f)
-        if (abs(releaseVy) < 140f && y < -4f) {
-            releaseVy = 240f
-        }
+        val releaseVy = clamp(holdVy * (if (holdVy > 0f) 0.85f else 0.72f), -680f, 920f)
         vy = releaseVy
-        val wasElevatedOrThrown = holdPeakY < -10f || releaseVy > 140f || abs(vxBuffy) > 180f
+        val wasElevatedOrThrown = holdPeakY < -4f || releaseVy > 140f || abs(vxBuffy) > 180f
         crashArmed = wasElevatedOrThrown
         crashDir = if (abs(vxBuffy) > 40f) {
             if (vxBuffy >= 0f) 1 else -1
@@ -613,8 +630,8 @@ class BuffyEngine(
         hops = 0
         mt = 0f
         hitCeil = false
-        if (y >= 0f && crashArmed) {
-            enterCrash(max(320f, abs(vy)))
+        if (y >= 0f) {
+            handleFloorReleaseDrop(isBuffy2 = false, floorImpact = abs(releaseVy))
         } else {
             mode = Mode.AIR
         }
@@ -663,8 +680,13 @@ class BuffyEngine(
         rawTargetY = clamp(rawTargetY, bounds.buffyCeilY, 0f)
         val ivx = (rawTargetX - b2.holdTargetX) / dtS
         val ivy = (rawTargetY - b2.holdTargetY) / dtS
-        b2.holdVx = b2.holdVx * 0.45f + ivx * 0.55f
-        b2.holdVy = b2.holdVy * 0.45f + ivy * 0.55f
+        b2.holdVx = b2.holdVx * 0.4f + ivx * 0.6f
+        b2.holdVy = when {
+            rawTargetY >= 0f && b2.holdTargetY >= 0f && b2.holdVy > 0f ->
+                b2.holdVy * exp((-6f * dtS).toDouble()).toFloat()
+            b2.holdVy * ivy < 0f -> b2.holdVy * 0.2f + ivy * 0.8f
+            else -> b2.holdVy * 0.4f + ivy * 0.6f
+        }
         b2.holdTargetX = rawTargetX
         b2.holdTargetY = rawTargetY
         b2.holdPeakY = min(b2.holdPeakY, b2.holdTargetY)
@@ -677,19 +699,73 @@ class BuffyEngine(
         b2.holdPointerId = -1L
         touchActivity()
         b2.vx = clamp(b2.holdVx * 0.72f, -680f, 680f)
-        var releaseVy = clamp(b2.holdVy * 0.72f, -620f, 780f)
-        if (abs(releaseVy) < 140f && b2.y < -4f) {
-            releaseVy = 240f
-        }
+        val releaseVy = clamp(b2.holdVy * (if (b2.holdVy > 0f) 0.85f else 0.72f), -680f, 920f)
         b2.vy = releaseVy
-        b2.crashArmed = b2.holdPeakY < -10f || releaseVy > 140f || abs(b2.vx) > 180f
+        b2.crashArmed = b2.holdPeakY < -4f || releaseVy > 140f || abs(b2.vx) > 180f
         b2.crashDir = if (abs(b2.vx) > 40f) {
             if (b2.vx >= 0f) 1 else -1
         } else {
             if (b2.x >= 0f) 1 else -1
         }
-        if (b2.y >= 0f && b2.crashArmed) {
-            enterCrash2(max(320f, abs(b2.vy)))
+        if (b2.y >= 0f) {
+            handleFloorReleaseDrop(isBuffy2 = true, floorImpact = abs(releaseVy))
+        }
+    }
+
+    private enum class DropLandingOutcome { SAFE_LOW, MEDIUM_BUMP, CRASH }
+
+    private fun classifyDropOutcome(
+        armed: Boolean,
+        peakY: Float,
+        impactSpeed: Float
+    ): DropLandingOutcome {
+        if (!armed) return DropLandingOutcome.SAFE_LOW
+        val maxLift = max(120f, abs(bounds.buffyCeilY))
+        val dropHeightRatio = clamp(abs(peakY) / maxLift, 0f, 1f)
+        return when {
+            dropHeightRatio > DROP_HURT_RATIO || impactSpeed >= DROP_HURT_SPEED -> DropLandingOutcome.CRASH
+            dropHeightRatio >= DROP_SAFE_RATIO -> DropLandingOutcome.MEDIUM_BUMP
+            else -> DropLandingOutcome.SAFE_LOW
+        }
+    }
+
+    private fun handleFloorReleaseDrop(isBuffy2: Boolean, floorImpact: Float) {
+        val armed = if (isBuffy2) b2.crashArmed else crashArmed
+        val peakY = if (isBuffy2) b2.holdPeakY else holdPeakY
+        when (classifyDropOutcome(armed, peakY, floorImpact)) {
+            DropLandingOutcome.CRASH -> {
+                val hurtSpeed = max(DROP_HURT_SPEED, floorImpact)
+                if (isBuffy2) enterCrash2(hurtSpeed) else enterCrash(hurtSpeed)
+            }
+            DropLandingOutcome.MEDIUM_BUMP -> applyMediumDropBump(isBuffy2, max(320f, floorImpact))
+            DropLandingOutcome.SAFE_LOW -> {
+                if (isBuffy2) {
+                    b2.crashArmed = false
+                    b2.vy = 0f
+                } else {
+                    crashArmed = false
+                    vy = 0f
+                    mode = Mode.IDLE
+                }
+            }
+        }
+    }
+
+    private fun applyMediumDropBump(isBuffy2: Boolean, impactSpeed: Float) {
+        val reboundVy = -min(155f, impactSpeed * 0.22f)
+        val springs: BuffySprings = if (isBuffy2) sp2 else sp
+        springs.sy.vel -= 0.22f
+        springs.sx.vel += 0.20f
+        soundBridge?.playBounce(max(180f, impactSpeed * 0.85f))
+        if (isBuffy2) {
+            b2.crashArmed = false
+            b2.vy = reboundVy
+        } else {
+            crashArmed = false
+            vy = reboundVy
+            hops = 0
+            mt = 0f
+            mode = Mode.AIR
         }
     }
 
@@ -717,7 +793,7 @@ class BuffyEngine(
     private fun enterCrash(impactSpeed: Float) {
         y = 0f
         val power = clamp(impactSpeed / 480f, 0.75f, 1.5f)
-        vy = if (impactSpeed > 420f) -min(170f, impactSpeed * 0.22f) else 0f
+        vy = if (impactSpeed > 420f) -min(230f, impactSpeed * 0.34f) else 0f
         vxBuffy *= 0.45f
         crashArmed = false
         mode = Mode.CRASH
@@ -734,7 +810,7 @@ class BuffyEngine(
     private fun enterCrash2(impactSpeed: Float) {
         b2.y = 0f
         val power = clamp(impactSpeed / 480f, 0.75f, 1.5f)
-        b2.vy = if (impactSpeed > 420f) -min(165f, impactSpeed * 0.22f) else 0f
+        b2.vy = if (impactSpeed > 420f) -min(220f, impactSpeed * 0.34f) else 0f
         b2.vx *= 0.45f
         b2.crashArmed = false
         b2.crashT = 1.45f
@@ -750,10 +826,8 @@ class BuffyEngine(
     }
 
     fun triggerConfused(nowSec: Double = currentNowSec) {
-        if (mode == Mode.HELD || mode == Mode.TUMBLE || mode == Mode.CRASH) return
-        if (mode == Mode.LISTEN || mode == Mode.TALK) {
-            uiBridge?.onStopVoiceRequested()
-        }
+        // Hard guard: never cancel voice recording/playback on motion/shake events
+        if (mode == Mode.HELD || mode == Mode.TUMBLE || mode == Mode.CRASH || isVoiceModeActive()) return
         if (mode == Mode.SLEEP) {
             mode = Mode.IDLE
             uiBridge?.onSleepChanged(false)
@@ -917,9 +991,8 @@ class BuffyEngine(
     }
 
     fun triggerOrientationTumble(dir: Int, toLandscape: Boolean) {
-        if (mode == Mode.LISTEN || mode == Mode.TALK) {
-            uiBridge?.onStopVoiceRequested()
-        }
+        // Hard guard: never interrupt active voice listening or speaking with orientation tumble
+        if (isVoiceModeActive() || mode == Mode.HELD) return
         if (mode != Mode.TUMBLE) {
             prevMode = when (mode) {
                 Mode.DANCE, Mode.WAVE, Mode.SLEEP -> mode
@@ -975,15 +1048,33 @@ class BuffyEngine(
         sensorGravityX = clamp(sin(rad), -1f, 1f)
         sensorGravityY = clamp(abs(cos(rad)), 0.35f, 1f)
 
+        if (isVoiceModeActive() || mode == Mode.HELD) {
+            clearPendingTilt()
+            return
+        }
+
         var nextState = sensorState
         if (deg > TILT_HIGH_DEG) nextState = SensorOrientationState.LAND_RIGHT
         else if (deg < -TILT_HIGH_DEG) nextState = SensorOrientationState.LAND_LEFT
         else if (abs(deg) < TILT_LOW_DEG) nextState = SensorOrientationState.PORTRAIT
 
-        if (nextState != sensorState && (nowSec - lastSensorTriggerSec) > SENSOR_COOLDOWN_SEC) {
+        if (nextState == sensorState) {
+            clearPendingTilt()
+            return
+        }
+        if (pendingTiltState != nextState) {
+            pendingTiltState = nextState
+            pendingTiltStartSec = nowSec
+            return
+        }
+        if ((nowSec - pendingTiltStartSec) < TILT_HOLD_SEC) {
+            return
+        }
+        if ((nowSec - lastSensorTriggerSec) > SENSOR_COOLDOWN_SEC) {
             val prev = sensorState
             sensorState = nextState
             lastSensorTriggerSec = nowSec
+            clearPendingTilt()
             val dir = when (nextState) {
                 SensorOrientationState.LAND_RIGHT -> 1
                 SensorOrientationState.LAND_LEFT -> -1
@@ -998,7 +1089,7 @@ class BuffyEngine(
      * immediately rock Buffy and spin/nudge the football before full tumble threshold.
      */
     fun applyGyroRotationRate(omegaZRadPerSec: Float, dtSec: Float = 0.016f) {
-        if (!sensorLive || mode == Mode.SLEEP || mode == Mode.TUMBLE) return
+        if (!sensorLive || mode == Mode.SLEEP || mode == Mode.TUMBLE || mode == Mode.HELD || isVoiceModeActive()) return
         val dt = clamp(dtSec, 0.002f, 0.05f)
         sensorAngVelZ = clamp(omegaZRadPerSec, -12f, 12f)
         if (abs(sensorAngVelZ) < 0.35f) return
@@ -1010,7 +1101,34 @@ class BuffyEngine(
     }
 
     /**
-     * Applies real inertial pseudo-forces from linear device acceleration (shake / jolt).
+     * Triggered only by SafeShakeDetector after 3 confirmed intentional peaks within 500 ms
+     * outside touch guard, cooldown, and protected Voice modes.
+     */
+    fun onConfirmedShake(
+        axSvgMps2: Float,
+        aySvgMps2: Float,
+        azMps2: Float = 0f,
+        nowSec: Double = currentNowSec
+    ) {
+        if (!sensorLive || mode == Mode.TUMBLE || mode == Mode.HELD || mode == Mode.CRASH || isVoiceModeActive()) return
+        val mag = sqrt(axSvgMps2 * axSvgMps2 + aySvgMps2 * aySvgMps2 + azMps2 * azMps2)
+        val scale = clamp(0.75f + (mag - SHAKE_THRESHOLD_MS2) * 0.06f, 0.75f, 1.75f)
+        val dirX = if (abs(axSvgMps2) > 0.5f) (axSvgMps2 / max(1f, abs(axSvgMps2))) else if (bxBuffy >= 0f) -1f else 1f
+        if (ball.active && !ball.drag.active) {
+            ball.vx = clamp(ball.vx + dirX * 190f * scale, -780f, 780f)
+            ball.vy = clamp(ball.vy - 180f * scale, -680f, 450f)
+            ball.av = (ball.vx / ballRadius) * 0.9f
+        }
+        vxBuffy = clamp(vxBuffy + dirX * 70f * scale, -420f, 420f)
+        if (b2.active && !b2.held) {
+            b2.vx = clamp(b2.vx + dirX * 70f * scale, -420f, 420f)
+        }
+        lastConfusedTriggerSec = nowSec
+        triggerConfused(nowSec)
+    }
+
+    /**
+     * Applies inertial pseudo-forces from linear device acceleration (unit-testable direct path).
      * Repeated strong shakes build shakeEnergy to trigger dizzy/confused Mode.CONFUSED (😵‍💫).
      * Inputs are in screen-aligned m/s^2 (+X right, +Y down in SVG coordinates).
      */
@@ -1020,7 +1138,7 @@ class BuffyEngine(
         nowSec: Double = currentNowSec,
         azMps2: Float = 0f
     ) {
-        if (!sensorLive || mode == Mode.TUMBLE || mode == Mode.HELD) return
+        if (!sensorLive || mode == Mode.TUMBLE || mode == Mode.HELD || isVoiceModeActive()) return
         val dt = if (lastLinearAccelSec > 0.0) {
             clamp((nowSec - lastLinearAccelSec).toFloat(), 0.004f, 0.04f)
         } else {
@@ -1033,16 +1151,17 @@ class BuffyEngine(
         val mag = sqrt(axSvgMps2 * axSvgMps2 + aySvgMps2 * aySvgMps2 + azMps2 * azMps2)
         if (mag < 3.4f) return
 
-        if (mag >= 6.5f) {
+        val cooldownSec = SHAKE_COOLDOWN_MS / 1000.0
+        if (mag >= SHAKE_THRESHOLD_MS2) {
             val dot = axSvgMps2 * lastShakeAx + aySvgMps2 * lastShakeAy
-            val reversalBonus = if (dot < -25f) 0.32f else 0f
+            val reversalBonus = if (dot < -25f) 0.35f else 0f
             lastShakeAx = axSvgMps2
             lastShakeAy = aySvgMps2
-            shakeEnergy += min(0.85f, (mag - 5.5f) * dt * 4.5f) + reversalBonus
+            shakeEnergy += min(0.85f, (mag - 8.5f) * dt * 4.5f) + reversalBonus
 
-            if (shakeEnergy >= 1.0f && mode != Mode.CRASH && (nowSec - lastConfusedTriggerSec) > 0.55) {
+            if (shakeEnergy >= 1.0f && mode != Mode.CRASH && (nowSec - lastConfusedTriggerSec) > cooldownSec) {
                 lastConfusedTriggerSec = nowSec
-                shakeEnergy = 0.35f
+                shakeEnergy = 0.25f
                 triggerConfused(nowSec)
                 return
             }
@@ -1081,6 +1200,7 @@ class BuffyEngine(
 
     fun syncSensorStateToNeutral(nowSec: Double = currentNowSec, applyCooldown: Boolean = false) {
         sensorState = SensorOrientationState.PORTRAIT
+        clearPendingTilt()
         sensorTiltNorm = 0f
         sensorGravityX = 0f
         sensorGravityY = 1f
@@ -1093,6 +1213,7 @@ class BuffyEngine(
     fun resetSensors() {
         sensorLive = false
         sensorState = SensorOrientationState.PORTRAIT
+        clearPendingTilt()
         sensorTiltNorm = 0f
         sensorGravityX = 0f
         sensorGravityY = 1f
@@ -1266,13 +1387,18 @@ class BuffyEngine(
                     y = 0f
                     vy = 0f
                     hitCeil = false
-                    if (crashArmed) {
-                        val effectiveImpact = max(impactSpeed, if (holdPeakY < -10f) 320f else 0f)
-                        if (effectiveImpact >= 200f) {
-                            enterCrash(effectiveImpact)
+                    when (classifyDropOutcome(crashArmed, holdPeakY, impactSpeed)) {
+                        DropLandingOutcome.CRASH -> {
+                            enterCrash(impactSpeed)
                             return
                         }
-                        crashArmed = false
+                        DropLandingOutcome.MEDIUM_BUMP -> {
+                            applyMediumDropBump(isBuffy2 = false, impactSpeed = impactSpeed)
+                            return
+                        }
+                        DropLandingOutcome.SAFE_LOW -> {
+                            crashArmed = false
+                        }
                     }
                     sp.sy.vel -= 0.14f
                     sp.sx.vel += 0.13f
@@ -2255,17 +2381,15 @@ class BuffyEngine(
                     val impact2 = abs(b2.vy)
                     b2.y = 0f
                     b2.vy = 0f
-                    if (b2.crashArmed) {
-                        val effectiveImpact2 = max(impact2, if (b2.holdPeakY < -10f) 320f else 0f)
-                        if (effectiveImpact2 >= 200f) {
-                            enterCrash2(effectiveImpact2)
-                        } else {
+                    when (classifyDropOutcome(b2.crashArmed, b2.holdPeakY, impact2)) {
+                        DropLandingOutcome.CRASH -> enterCrash2(impact2)
+                        DropLandingOutcome.MEDIUM_BUMP -> applyMediumDropBump(isBuffy2 = true, impactSpeed = impact2)
+                        DropLandingOutcome.SAFE_LOW -> {
                             b2.crashArmed = false
+                            sp2.sy.vel -= 0.14f
+                            sp2.sx.vel += 0.13f
+                            soundBridge?.playBeep(175f, 90f, 0.09f, SfxWave.SINE, 0.035f)
                         }
-                    } else {
-                        sp2.sy.vel -= 0.14f
-                        sp2.sx.vel += 0.13f
-                        soundBridge?.playBeep(175f, 90f, 0.09f, SfxWave.SINE, 0.035f)
                     }
                 }
             }

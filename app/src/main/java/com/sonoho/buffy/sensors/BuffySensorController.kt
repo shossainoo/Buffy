@@ -27,7 +27,8 @@ class BuffySensorController(
     context: Context,
     private val engine: BuffyEngine,
     private val onSensorStateChanged: (enabled: Boolean, live: Boolean) -> Unit,
-    private val onPhysicalOrientationChanged: (ScreenOrientationMode) -> Unit = {}
+    private val onPhysicalOrientationChanged: (ScreenOrientationMode) -> Unit = {},
+    private val isProtectedMode: () -> Boolean = { engine.isVoiceModeActive() }
 ) : SensorEventListener {
 
     private val appContext = context.applicationContext
@@ -53,6 +54,7 @@ class BuffySensorController(
     private var lastDevUpX = 0f
     private var lastDevUpY = 1f
     private var physicalOrientation = ScreenOrientationMode.PORTRAIT
+    private val shakeDetector = SafeShakeDetector()
 
     private val rotMatrix = FloatArray(9)
 
@@ -68,10 +70,15 @@ class BuffySensorController(
     }
 
     val hasAnySensor: Boolean
-        get() = rotSensor != null || gravitySensor != null || accelSensor != null || gyroSensor != null
+        get() = rotSensor != null || gravitySensor != null || accelSensor != null || linearAccelSensor != null || gyroSensor != null
 
     val isEnabled: Boolean
         get() = userEnabled && hasAnySensor
+
+    fun notifyUserTouch(pointerDown: Boolean? = null, nowMs: Long = currentMs()) {
+        shakeDetector.notifyTouch(nowMs, pointerDown)
+        engine.clearPendingTilt()
+    }
 
     fun setInitialPhysicalOrientation(mode: ScreenOrientationMode) {
         physicalOrientation = mode
@@ -126,6 +133,8 @@ class BuffySensorController(
         hasRotationSample = false
         hasGravitySample = false
         lastGyroNs = 0L
+        shakeDetector.reset()
+        engine.clearPendingTilt()
     }
 
     fun onGyroButtonClick(
@@ -154,6 +163,7 @@ class BuffySensorController(
         hasRotationSample = false
         hasGravitySample = false
         lastGyroNs = 0L
+        shakeDetector.reset()
         engine.syncSensorStateToNeutral(nowSec(), applyCooldown = true)
         start()
         onSensorStateChanged(true, engine.sensorLive)
@@ -165,6 +175,9 @@ class BuffySensorController(
     override fun onSensorChanged(event: SensorEvent) {
         if (!userEnabled) return
         val now = nowSec()
+        val nowMs = currentMs()
+        val protectedMode = isProtectedMode()
+        val touchBlocked = shakeDetector.isTouchBlocked(nowMs)
         when (event.sensor.type) {
             Sensor.TYPE_GAME_ROTATION_VECTOR,
             Sensor.TYPE_ROTATION_VECTOR -> {
@@ -186,7 +199,11 @@ class BuffySensorController(
                 hasRotationSample = true
                 markLive()
                 smoothGamma += (deg - smoothGamma) * 0.32f
-                engine.evaluateSensorState(smoothGamma, null, null, now)
+                if (!protectedMode && !touchBlocked) {
+                    engine.evaluateSensorState(smoothGamma, null, null, now)
+                } else {
+                    engine.clearPendingTilt()
+                }
             }
             Sensor.TYPE_GRAVITY -> {
                 if (event.values.size < 3) return
@@ -203,7 +220,11 @@ class BuffySensorController(
                     val gNorm = max(1f, sqrt(scrGx * scrGx + scrGy * scrGy + gz * gz))
                     val deg = computeTiltDegFromScreenUp(scrGx / gNorm, scrGy / gNorm, gz / gNorm)
                     smoothGamma += (deg - smoothGamma) * 0.32f
-                    engine.evaluateSensorState(smoothGamma, null, null, now)
+                    if (!protectedMode && !touchBlocked) {
+                        engine.evaluateSensorState(smoothGamma, null, null, now)
+                    } else {
+                        engine.clearPendingTilt()
+                    }
                 }
             }
             Sensor.TYPE_GYROSCOPE -> {
@@ -217,7 +238,9 @@ class BuffySensorController(
                     0.016f
                 }
                 lastGyroNs = event.timestamp
-                engine.applyGyroRotationRate(wz, dt)
+                if (!protectedMode && !touchBlocked) {
+                    engine.applyGyroRotationRate(wz, dt)
+                }
             }
             Sensor.TYPE_LINEAR_ACCELERATION -> {
                 if (event.values.size < 2) return
@@ -228,7 +251,9 @@ class BuffySensorController(
                 markLive()
                 val (scrLx, scrLy) = toScreenAxes(lx, ly, displayRotation)
                 // Screen +X is right, sensor +Y is up -> SVG +Y is down
-                engine.applyLinearAcceleration(-scrLx, scrLy, now, lz)
+                if (shakeDetector.onLinearSample(-scrLx, scrLy, lz, nowMs, protectedMode)) {
+                    engine.onConfirmedShake(-scrLx, scrLy, lz, now)
+                }
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (event.values.size < 2) return
@@ -247,17 +272,17 @@ class BuffySensorController(
                 if (!hasRotationSample && !hasGravitySample) {
                     val gNorm = max(1f, sqrt(smoothGx * smoothGx + smoothGy * smoothGy + smoothGz * smoothGz))
                     val deg = computeTiltDegFromScreenUp(smoothGx / gNorm, smoothGy / gNorm, smoothGz / gNorm)
-                    engine.evaluateSensorState(deg, null, null, now)
-                    if (linearAccelSensor == null) {
-                        val linX = scrAx - smoothGx
-                        val linY = scrAy - smoothGy
-                        engine.applyLinearAcceleration(-linX, linY, now, az - smoothGz)
+                    if (!protectedMode && !touchBlocked) {
+                        engine.evaluateSensorState(deg, null, null, now)
+                    } else {
+                        engine.clearPendingTilt()
                     }
-                } else if (linearAccelSensor == null) {
-                    val (gravX, gravY) = toScreenAxes(lastDevUpX * 9.80665f, lastDevUpY * 9.80665f, displayRotation)
-                    val linX = scrAx - gravX
-                    val linY = scrAy - gravY
-                    engine.applyLinearAcceleration(-linX, linY, now)
+                }
+                if (linearAccelSensor == null) {
+                    val (linX, linY, linZ) = shakeDetector.extractLinearFromAccel(scrAx, scrAy, az)
+                    if (shakeDetector.onLinearSample(-linX, linY, linZ, nowMs, protectedMode)) {
+                        engine.onConfirmedShake(-linX, linY, linZ, now)
+                    }
                 }
             }
         }
@@ -273,6 +298,8 @@ class BuffySensorController(
     }
 
     private fun nowSec(): Double = System.nanoTime() / 1_000_000_000.0
+
+    private fun currentMs(): Long = System.nanoTime() / 1_000_000L
 
     companion object {
         fun toScreenAxes(dx: Float, dy: Float, displayRotation: Int): Pair<Float, Float> = when (displayRotation) {

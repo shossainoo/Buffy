@@ -79,7 +79,9 @@ class BuffyVoiceImpl(
         val record: AudioRecord,
         val sampleRate: Int,
         val source: Int,
-        val noiseSuppressor: NoiseSuppressor?
+        val noiseSuppressor: NoiseSuppressor?,
+        val isRecording: AtomicBoolean = AtomicBoolean(false),
+        val released: AtomicBoolean = AtomicBoolean(false)
     )
 
     private val appContext = context.applicationContext
@@ -281,8 +283,8 @@ class BuffyVoiceImpl(
             }
             if (isInitialTurn) {
                 soundFx.playBeep(420f, 640f, 0.08f, SfxWave.SINE, 0.03f)
-                // Wait briefly for start beep to finish before opening mic capture so VAD noise calibration stays clean
-                delay(115L)
+                // Wait for the UI tap chime to finish cleanly before opening the mic so capture stays unclipped
+                delay(Constants.VOICE_BEEP_WAIT_MS)
                 isInitialTurn = false
             } else {
                 // Brief acoustic drain after Buffy finishes speaking so speaker tail doesn't re-trigger mic
@@ -327,6 +329,8 @@ class BuffyVoiceImpl(
                 if (activeHandle.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     throw IllegalStateException("AudioRecord did not enter RECORDSTATE_RECORDING")
                 }
+                activeHandle.isRecording.set(true)
+                Log.i(TAG, "AudioRecord started session=$mySession source=${activeHandle.source} rate=${activeHandle.sampleRate}")
 
                 while (currentCoroutineContext().isActive && sessionCounter.get() == mySession && _state.value == VoiceState.LISTENING) {
                     val read = activeHandle.record.read(rawFrame, 0, rawFrame.size, AudioRecord.READ_BLOCKING)
@@ -370,6 +374,9 @@ class BuffyVoiceImpl(
                                 consecutiveZeroFrames = 0
                                 vad.reset()
                                 fallback.record.startRecording()
+                                if (fallback.record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                    fallback.isRecording.set(true)
+                                }
                                 continue
                             } else {
                                 consecutiveZeroFrames = 90
@@ -1142,11 +1149,17 @@ class BuffyVoiceImpl(
     }
 
     private fun releaseHandle(handle: RecordHandle) {
+        if (!handle.released.compareAndSet(false, true)) return
         runCatching { handle.noiseSuppressor?.release() }
+        if (handle.isRecording.compareAndSet(true, false)) {
+            runCatching {
+                if (handle.record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    handle.record.stop()
+                    Log.i(TAG, "AudioRecord stopped source=${handle.source}")
+                }
+            }.onFailure { Log.e(TAG, "AudioRecord.stop failed", it) }
+        }
         runCatching {
-            if (handle.record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                handle.record.stop()
-            }
             handle.record.release()
         }.onFailure { Log.e(TAG, "AudioRecord release failed", it) }
     }

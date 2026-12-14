@@ -15,6 +15,7 @@ import android.os.StrictMode
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
+import android.view.MotionEvent
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +35,7 @@ import com.sonoho.buffy.audio.BuffyVoiceImpl
 import com.sonoho.buffy.audio.PermissionRequestEvent
 import com.sonoho.buffy.audio.SoundFxImpl
 import com.sonoho.buffy.audio.VoiceMode
+import com.sonoho.buffy.audio.VoiceState
 import com.sonoho.buffy.data.BuffyPreferences
 import com.sonoho.buffy.sensors.BuffySensorController
 import com.sonoho.buffy.sim.BuffyEngine
@@ -200,6 +202,7 @@ class MainActivity : ComponentActivity() {
                     // Fallback physical orientation tumble if hardware gyro/accel did not already trigger
                     val nowSec = System.nanoTime() / 1_000_000_000.0
                     if (sensors.isEnabled && !engine.sensorLive &&
+                        voice.state.value == VoiceState.IDLE && !engine.isVoiceModeActive() &&
                         (nowSec - engine.lastSensorTriggerSec) > Constants.SENSOR_COOLDOWN_SEC
                     ) {
                         val toLandscape = physOrient == ScreenOrientationMode.LANDSCAPE
@@ -207,7 +210,8 @@ class MainActivity : ComponentActivity() {
                         engine.triggerOrientationTumble(if (toLandscape) 1 else -1, toLandscape)
                     }
                 }
-            }
+            },
+            isProtectedMode = { voice.state.value != VoiceState.IDLE || engine.isVoiceModeActive() }
         )
         sensors.setDisplayRotation(lastDisplayRotation)
         sensors.setInitialPhysicalOrientation(
@@ -324,6 +328,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN -> sensors.notifyUserTouch(pointerDown = true)
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_UP,
+            MotionEvent.ACTION_CANCEL -> sensors.notifyUserTouch(pointerDown = false)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onStart() {
         super.onStart()
         isActiveForeground = true
@@ -340,11 +355,25 @@ class MainActivity : ComponentActivity() {
         displayManager?.registerDisplayListener(displayListener, mainHandler)
     }
 
+    override fun onResume() {
+        super.onResume()
+        soundFx.onResume()
+        sensors.start()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        voice.stop()
+        soundFx.onPause()
+        sensors.stop()
+    }
+
     override fun onStop() {
         super.onStop()
         isActiveForeground = false
         displayManager?.unregisterDisplayListener(displayListener)
         voice.stop()
+        soundFx.onPause()
         sensors.stop()
     }
 
@@ -387,7 +416,9 @@ class MainActivity : ComponentActivity() {
                     if (toLandscape) ScreenOrientationMode.LANDSCAPE else ScreenOrientationMode.PORTRAIT
                 )
                 val nowSec = System.nanoTime() / 1_000_000_000.0
-                if (!engine.sensorLive || (nowSec - engine.lastSensorTriggerSec) > Constants.SENSOR_COOLDOWN_SEC) {
+                if (voice.state.value == VoiceState.IDLE && !engine.isVoiceModeActive() &&
+                    (!engine.sensorLive || (nowSec - engine.lastSensorTriggerSec) > Constants.SENSOR_COOLDOWN_SEC)
+                ) {
                     engine.lastSensorTriggerSec = nowSec
                     engine.triggerOrientationTumble(dir, toLandscape)
                 }

@@ -41,9 +41,13 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     private val kickIds = ConcurrentHashMap<Int, Int>() // quantized tier 0..3
     private val bounceIds = ConcurrentHashMap<Int, Int>() // quantized tier 0..2
     private val loadedIds = ConcurrentHashMap.newKeySet<Int>()
+    private val activeFallbackTracks = ConcurrentHashMap.newKeySet<AudioTrack>()
 
     @Volatile
     private var muted: Boolean = false
+
+    @Volatile
+    private var paused: Boolean = false
 
     @Volatile
     private var released: Boolean = false
@@ -120,7 +124,7 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     }
 
     override fun playBeep(f0: Float, f1: Float, durSec: Float, wave: SfxWave, vol: Float) {
-        if (muted || released) return
+        if (muted || paused || released) return
         val key = BeepKey(f0.roundToInt(), f1.roundToInt(), wave)
         val id = beepIds[key]
         if (id != null && loadedIds.contains(id)) {
@@ -136,7 +140,7 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     }
 
     override fun playKick(power: Float) {
-        if (muted || released) return
+        if (muted || paused || released) return
         val p = power.coerceIn(0.2f, 1.5f)
         val tier = when {
             p < 0.50f -> 0
@@ -157,7 +161,7 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     }
 
     override fun playBounce(speed: Float) {
-        if (muted || released) return
+        if (muted || paused || released) return
         val tier = when {
             speed < 360f -> 0
             speed < 720f -> 1
@@ -176,14 +180,14 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     }
 
     private fun playLoaded(id: Int, gain: Float) {
-        if (!loadedIds.contains(id) || released) return
+        if (!loadedIds.contains(id) || paused || released) return
         runCatching {
             soundPool.play(id, gain, gain, 1, 0, 1f)
         }.onFailure { Log.e(TAG, "SoundPool.play failed", it) }
     }
 
     private fun playPcmOneShot(pcm: ShortArray, gain: Float) {
-        if (pcm.isEmpty() || muted || released) return
+        if (pcm.isEmpty() || muted || paused || released) return
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null && am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return
         var track: AudioTrack? = null
@@ -207,22 +211,68 @@ class SoundFxImpl(private val context: Context) : SoundFx {
                 .build()
             val t = track
             if (t.state == AudioTrack.STATE_INITIALIZED) {
+                activeFallbackTracks.add(t)
                 t.write(pcm, 0, pcm.size)
                 t.setVolume(gain.coerceIn(0f, 1f))
                 t.play()
                 val durMs = ((pcm.size.toFloat() / Constants.AUDIO_SAMPLE_RATE) * 1000f).toLong() + 40L
-                Thread.sleep(durMs)
+                val deadline = System.nanoTime() / 1_000_000L + durMs
+                while (!paused && !released) {
+                    val remaining = deadline - (System.nanoTime() / 1_000_000L)
+                    if (remaining <= 0L) break
+                    Thread.sleep(minOf(remaining, 25L))
+                }
             }
         }.onFailure { Log.e(TAG, "SFX fallback AudioTrack error", it) }
-        runCatching {
-            track?.stop()
-            track?.release()
+        track?.let { t ->
+            activeFallbackTracks.remove(t)
+            runCatching {
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    t.pause()
+                    t.flush()
+                }
+                if (t.playState != AudioTrack.PLAYSTATE_STOPPED) {
+                    t.stop()
+                }
+                t.release()
+            }
+        }
+    }
+
+    override fun onPause() {
+        paused = true
+        runCatching { soundPool.autoPause() }.onFailure { Log.e(TAG, "SoundPool autoPause error", it) }
+        stopFallbackTracks()
+    }
+
+    override fun onResume() {
+        if (released) return
+        paused = false
+        runCatching { soundPool.autoResume() }.onFailure { Log.e(TAG, "SoundPool autoResume error", it) }
+    }
+
+    private fun stopFallbackTracks() {
+        val snapshot = activeFallbackTracks.toList()
+        for (t in snapshot) {
+            activeFallbackTracks.remove(t)
+            runCatching {
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    t.pause()
+                    t.flush()
+                }
+                if (t.playState != AudioTrack.PLAYSTATE_STOPPED) {
+                    t.stop()
+                }
+            }
         }
     }
 
     override fun release() {
         released = true
+        paused = true
+        stopFallbackTracks()
         scope.cancel()
+        runCatching { soundPool.autoPause() }
         runCatching { soundPool.release() }.onFailure { Log.e(TAG, "SoundPool release error", it) }
     }
 

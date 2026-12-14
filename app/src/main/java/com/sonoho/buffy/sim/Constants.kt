@@ -32,6 +32,9 @@ object Constants {
     const val BALL_SURFACE_FRICTION = 0.28f
     const val BALL_QUAD_AIR_DRAG = 0.00045f
     const val BUFFY_MASS_RATIO_BASE = 4.5f
+    const val DROP_SAFE_RATIO = 0.35f
+    const val DROP_HURT_RATIO = 0.60f
+    const val DROP_HURT_SPEED = 600f
 
     // Sizes & Storage
     const val STORAGE_KEY_SIZES = "buffy_sz_v2"
@@ -61,11 +64,19 @@ object Constants {
     const val SPRING_D_MOUTH_IDLE = 20f
 
     // Sensors
-    const val TILT_HIGH_DEG = 40f
-    const val TILT_LOW_DEG = 20f
+    const val TILT_HIGH_DEG = 45f
+    const val TILT_LOW_DEG = 18f
+    const val TILT_HOLD_SEC = 0.28
     const val TILT_NORM_MAX_DEG = 65f
     const val SENSOR_COOLDOWN_SEC = 0.7
     const val ORIENT_DEBOUNCE_MS = 80L
+    const val TOUCH_GUARD_MS = 350L
+    const val SHAKE_THRESHOLD_MS2 = 13.5f
+    const val SHAKE_MIN_PEAK_GAP_MS = 90L
+    const val SHAKE_PEAK_WINDOW_MS = 500L
+    const val SHAKE_REQUIRED_PEAKS = 3
+    const val SHAKE_COOLDOWN_MS = 1800L
+    const val SHAKE_GRAVITY_ALPHA = 0.85f
     const val RAD_TO_DEG = 57.2958f
 
     // Audio DSP & Voice Parameters (Section 0 & 6)
@@ -83,6 +94,8 @@ object Constants {
     const val VAD_START_HOLD_MS = 60
     const val VAD_PRE_ROLL_MS = 250
     const val VAD_SILENCE_END_SEC = 1.05f
+    const val VAD_EARLY_IGNORE_MS = 700
+    const val VOICE_BEEP_WAIT_MS = 240L
     const val VAD_LISTEN_TIMEOUT_SEC = 60.0f
     const val VOICE_INACTIVITY_TIMEOUT_MS = 60_000L
     const val VAD_HARD_CAP_MS = 8000

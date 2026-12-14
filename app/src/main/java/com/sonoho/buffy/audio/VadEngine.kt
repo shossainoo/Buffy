@@ -27,7 +27,8 @@ sealed interface VadStepResult {
 class VadEngine(
     private val sampleRate: Int = Constants.AUDIO_SAMPLE_RATE,
     private val frameMs: Int = Constants.AUDIO_FRAME_MS,
-    private val listenTimeoutMs: Int = (Constants.VAD_LISTEN_TIMEOUT_SEC * 1000f).toInt()
+    private val listenTimeoutMs: Int = (Constants.VAD_LISTEN_TIMEOUT_SEC * 1000f).toInt(),
+    private val earlyIgnoreMs: Int = Constants.VAD_EARLY_IGNORE_MS
 ) {
     private val noiseFloorFrames = Constants.VAD_NOISE_FLOOR_MS / frameMs // 15
     private val startHoldFrames = Constants.VAD_START_HOLD_MS / frameMs // 3
@@ -49,6 +50,7 @@ class VadEngine(
     private var triggerCount = 0
     private var silenceElapsedMs = 0
     private var listenElapsedMs = 0
+    private var totalElapsedMs = 0
     private var activeSpeechSamples = 0
     private var micLevel = 0f
     private var completed = false
@@ -65,6 +67,7 @@ class VadEngine(
         triggerCount = 0
         silenceElapsedMs = 0
         listenElapsedMs = 0
+        totalElapsedMs = 0
         activeSpeechSamples = 0
         micLevel = 0f
         completed = false
@@ -74,6 +77,7 @@ class VadEngine(
         if (completed || frame.isEmpty()) {
             return VadStepResult.Listening(micLevel, 0f)
         }
+        totalElapsedMs += frameMs
 
         val rms = computeRms(frame)
         micLevel = updateMicLevel(micLevel, rms)
@@ -172,10 +176,12 @@ class VadEngine(
             listenElapsedMs += frameMs
         }
 
-        if (capturedSamples.size >= hardCapSamples || silenceElapsedMs >= silenceEndMs) {
-            // If only a tiny transient (< 250ms) triggered and listening time remains, recover and keep listening
-            if (capturedSamples.size < hardCapSamples &&
-                activeSpeechSamples < minUtteranceSamples &&
+        if (capturedSamples.size >= hardCapSamples) {
+            return finishCapture()
+        }
+        if (silenceElapsedMs >= silenceEndMs && totalElapsedMs >= earlyIgnoreMs) {
+            // If only a tiny transient (< 180ms) triggered and listening time remains, recover and keep listening
+            if (activeSpeechSamples < minUtteranceSamples &&
                 listenElapsedMs < listenTimeoutMs
             ) {
                 speechStarted = false

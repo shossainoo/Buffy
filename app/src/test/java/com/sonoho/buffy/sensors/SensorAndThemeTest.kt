@@ -57,13 +57,57 @@ class SensorAndThemeTest {
     fun `syncSensorStateToNeutral with applyCooldown=false preserves lastSensorTriggerSec`() {
         val engine = BuffyEngine(random = Random(4))
         engine.initClock(0.0)
+        // Must sustain >45 deg tilt for >= 280 ms before triggering
         engine.evaluateSensorState(55f, null, null, 1.0)
+        assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
+        engine.evaluateSensorState(55f, null, null, 1.32)
         assertEquals(SensorOrientationState.LAND_RIGHT, engine.sensorState)
-        assertEquals(1.0, engine.lastSensorTriggerSec, 0.001)
+        assertEquals(1.32, engine.lastSensorTriggerSec, 0.001)
 
         engine.syncSensorStateToNeutral(nowSec = 5.0, applyCooldown = false)
         assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
-        assertEquals(1.0, engine.lastSensorTriggerSec, 0.001)
+        assertEquals(1.32, engine.lastSensorTriggerSec, 0.001)
+    }
+
+    @Test
+    fun `safe shake detector enforces touch guard, voice protection, 3-peak gating, cooldown, and HP filter`() {
+        val detector = SafeShakeDetector()
+
+        // Single jolt or 2 peaks must NOT trigger
+        assertFalse(detector.onLinearSample(15f, 0f, 0f, nowMs = 1000L, isProtectedMode = false))
+        assertFalse(detector.onLinearSample(-15f, 0f, 0f, nowMs = 1120L, isProtectedMode = false))
+
+        // 3rd peak inside 500 ms window triggers cleanly
+        assertTrue(detector.onLinearSample(15f, 0f, 0f, nowMs = 1240L, isProtectedMode = false))
+
+        // Immediate repeat blocked by 1800 ms cooldown
+        assertFalse(detector.onLinearSample(16f, 0f, 0f, nowMs = 2000L, isProtectedMode = false))
+        assertFalse(detector.onLinearSample(-16f, 0f, 0f, nowMs = 2120L, isProtectedMode = false))
+        assertFalse(detector.onLinearSample(16f, 0f, 0f, nowMs = 2240L, isProtectedMode = false))
+
+        // Touch debounce blocks for 350 ms after tap and resets window
+        detector.notifyTouch(nowMs = 4000L, isPointerDown = true)
+        assertFalse(detector.onLinearSample(18f, 0f, 0f, nowMs = 4050L, isProtectedMode = false))
+        detector.notifyTouch(nowMs = 4100L, isPointerDown = false)
+        assertFalse(detector.onLinearSample(18f, 0f, 0f, nowMs = 4200L, isProtectedMode = false))
+        assertFalse(detector.onLinearSample(-18f, 0f, 0f, nowMs = 4320L, isProtectedMode = false))
+        // After 350 ms guard passes (4100 + 350 = 4450), needs fresh 3 peaks
+        assertFalse(detector.onLinearSample(16f, 0f, 0f, nowMs = 4500L, isProtectedMode = false))
+        assertFalse(detector.onLinearSample(-16f, 0f, 0f, nowMs = 4620L, isProtectedMode = false))
+        assertTrue(detector.onLinearSample(16f, 0f, 0f, nowMs = 4740L, isProtectedMode = false))
+
+        // Protected voice mode blocks completely and resets pending peaks
+        assertFalse(detector.onLinearSample(18f, 0f, 0f, nowMs = 7000L, isProtectedMode = true))
+        assertFalse(detector.onLinearSample(-18f, 0f, 0f, nowMs = 7120L, isProtectedMode = true))
+        assertFalse(detector.onLinearSample(18f, 0f, 0f, nowMs = 7240L, isProtectedMode = true))
+
+        // High-pass fallback (alpha=0.85) isolates gravity vs dynamic shake spike
+        val hp = SafeShakeDetector()
+        repeat(40) { hp.extractLinearFromAccel(0f, 9.81f, 0f) }
+        val (lxSteady, lySteady, lzSteady) = hp.extractLinearFromAccel(0f, 9.81f, 0f)
+        assertTrue(kotlin.math.abs(lxSteady) < 0.1f && kotlin.math.abs(lySteady) < 0.1f && kotlin.math.abs(lzSteady) < 0.1f)
+        val (lxSpike, _, _) = hp.extractLinearFromAccel(18f, 9.81f, 0f)
+        assertTrue("Expected dynamic HP spike > 2.0 m/s^2 (got $lxSpike)", lxSpike > 2.0f)
     }
 
     @Test
