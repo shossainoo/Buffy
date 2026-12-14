@@ -107,7 +107,7 @@ class BuffySensorController(
             attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
         }
         linearAccelSensor?.let {
-            attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
         }
         if (orientationListener.canDetectOrientation()) {
             orientationListener.enable()

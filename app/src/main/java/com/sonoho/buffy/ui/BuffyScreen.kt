@@ -340,33 +340,118 @@ fun BuffyScreen(
                                     }
                                 } else {
                                     val hitBuffy2 = engine.b2.active &&
-                                        svgX in (40f + engine.b2.x)..(200f + engine.b2.x) &&
-                                        svgY in (45f + engine.b2.y)..(226f + engine.b2.y)
+                                        svgX in (36f + engine.b2.x)..(204f + engine.b2.x) &&
+                                        svgY in (42f + engine.b2.y)..(228f + engine.b2.y)
 
-                                    val hitWrapOrBuffy1 = (svgX in -10f..250f && svgY in -10f..250f) ||
-                                        (svgX in (36f + engine.bxBuffy)..(204f + engine.bxBuffy) &&
-                                            svgY in (48f + engine.y)..(226f + engine.y))
+                                    val hitBuffy1 = svgX in (34f + engine.bxBuffy)..(206f + engine.bxBuffy) &&
+                                        svgY in (42f + engine.y)..(228f + engine.y)
 
-                                    if (hitBuffy2) {
-                                        engine.tapBuffy2()
-                                    } else if (hitWrapOrBuffy1) {
-                                        engine.tapBuffy()
+                                    if (hitBuffy2 || hitBuffy1) {
+                                        val targetIsBuffy2 = if (hitBuffy2 && hitBuffy1) {
+                                            hypot(svgX - (120f + engine.b2.x), svgY - (134f + engine.b2.y)) <
+                                                hypot(svgX - (120f + engine.bxBuffy), svgY - (134f + engine.y))
+                                        } else {
+                                            hitBuffy2
+                                        }
+                                        val moveSlopPx = with(density) { 10.dp.toPx() }
+                                        val holdDeadlineMs = downMs + 165.0
+                                        var isHolding = false
+                                        var releasedAsTap = false
+
+                                        while (!isHolding && !releasedAsTap) {
+                                            val remMs = max(
+                                                1L,
+                                                (holdDeadlineMs - (System.nanoTime() / 1_000_000.0)).toLong()
+                                            )
+                                            val evt = withTimeoutOrNull(remMs) { awaitPointerEvent() }
+                                            if (evt == null) {
+                                                isHolding = true
+                                                val holdMs = System.nanoTime() / 1_000_000.0
+                                                if (targetIsBuffy2) {
+                                                    engine.onBuffy2HoldStart(down.id.value, svgX, svgY, holdMs)
+                                                } else {
+                                                    engine.onBuffyHoldStart(down.id.value, svgX, svgY, holdMs)
+                                                }
+                                                down.consume()
+                                                break
+                                            }
+                                            val ch = evt.changes.firstOrNull { it.id == down.id }
+                                            if (ch == null || !ch.pressed) {
+                                                releasedAsTap = true
+                                                ch?.consume()
+                                                break
+                                            }
+                                            val movedPx = hypot(
+                                                ch.position.x - down.position.x,
+                                                ch.position.y - down.position.y
+                                            )
+                                            if (movedPx >= moveSlopPx) {
+                                                isHolding = true
+                                                val nowMs = System.nanoTime() / 1_000_000.0
+                                                val mx = metrics.screenToSvgX(ch.position.x)
+                                                val my = metrics.screenToSvgY(ch.position.y)
+                                                if (targetIsBuffy2) {
+                                                    engine.onBuffy2HoldStart(down.id.value, svgX, svgY, downMs)
+                                                    engine.onBuffy2HoldMove(down.id.value, mx, my, nowMs)
+                                                } else {
+                                                    engine.onBuffyHoldStart(down.id.value, svgX, svgY, downMs)
+                                                    engine.onBuffyHoldMove(down.id.value, mx, my, nowMs)
+                                                }
+                                                ch.consume()
+                                                break
+                                            }
+                                        }
+
+                                        if (releasedAsTap) {
+                                            if (targetIsBuffy2) engine.tapBuffy2() else engine.tapBuffy()
+                                        } else if (isHolding) {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                val nowMs = System.nanoTime() / 1_000_000.0
+                                                if (change == null) {
+                                                    if (targetIsBuffy2) {
+                                                        engine.onBuffy2HoldRelease(down.id.value, nowMs)
+                                                    } else {
+                                                        engine.onBuffyHoldRelease(down.id.value, nowMs)
+                                                    }
+                                                    break
+                                                }
+                                                if (change.pressed) {
+                                                    val mx = metrics.screenToSvgX(change.position.x)
+                                                    val my = metrics.screenToSvgY(change.position.y)
+                                                    if (targetIsBuffy2) {
+                                                        engine.onBuffy2HoldMove(down.id.value, mx, my, nowMs)
+                                                    } else {
+                                                        engine.onBuffyHoldMove(down.id.value, mx, my, nowMs)
+                                                    }
+                                                    change.consume()
+                                                } else {
+                                                    if (targetIsBuffy2) {
+                                                        engine.onBuffy2HoldRelease(down.id.value, nowMs)
+                                                    } else {
+                                                        engine.onBuffyHoldRelease(down.id.value, nowMs)
+                                                    }
+                                                    change.consume()
+                                                    break
+                                                }
+                                            }
+                                        }
                                     } else {
                                         engine.touchActivity()
-                                    }
-
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (event.type == PointerEventType.Move && metrics.wrapSizePx > 0f) {
-                                            val centerX = metrics.wrapLeftPx + metrics.wrapSizePx * 0.5f
-                                            val centerY = metrics.wrapTopPx + metrics.wrapSizePx * 0.55f
-                                            engine.onPointerLook(
-                                                (change.position.x - centerX) / metrics.wrapSizePx,
-                                                (change.position.y - centerY) / metrics.wrapSizePx
-                                            )
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (event.type == PointerEventType.Move && metrics.wrapSizePx > 0f) {
+                                                val centerX = metrics.wrapLeftPx + metrics.wrapSizePx * 0.5f
+                                                val centerY = metrics.wrapTopPx + metrics.wrapSizePx * 0.55f
+                                                engine.onPointerLook(
+                                                    (change.position.x - centerX) / metrics.wrapSizePx,
+                                                    (change.position.y - centerY) / metrics.wrapSizePx
+                                                )
+                                            }
+                                            if (!change.pressed) break
                                         }
-                                        if (!change.pressed) break
                                     }
                                 }
                             }

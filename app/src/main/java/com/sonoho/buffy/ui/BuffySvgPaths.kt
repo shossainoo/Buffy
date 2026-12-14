@@ -7,6 +7,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.PathParser
 import com.sonoho.buffy.sim.Constants
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
 /**
  * Parses all SVG vector paths from Buffy.html once via PathParser so geometry
  * is bit-for-bit identical to the HTML SVG rig.
@@ -16,9 +20,11 @@ class BuffySvgPaths {
     val eyeHappy: Path = parse(Constants.PATH_EYE_HAPPY)
     val eyeSleep: Path = parse(Constants.PATH_EYE_SLEEP)
     val eyeBlink: Path = parse(Constants.PATH_EYE_BLINK)
+    val eyeDizzySpiral: Path = buildDizzySpiralPath()
     val mouthSmile: Path = parse(Constants.PATH_MOUTH_SMILE)
     val mouthOpenO: Path = parse(Constants.PATH_MOUTH_OPEN_O)
     val mouthSleepZ: Path = parse(Constants.PATH_MOUTH_SLEEP_Z)
+    val mouthDizzyWavy: Path = parse(Constants.PATH_MOUTH_DIZZY_WAVY)
 
     val ribbonTailL: Path = parse(Constants.PATH_RIBBON_TAIL_L)
     val ribbonTailR: Path = parse(Constants.PATH_RIBBON_TAIL_R)
@@ -50,4 +56,18 @@ class BuffySvgPaths {
     val syncMouthScratch: Path = Path()
 
     private fun parse(d: String): Path = PathParser().parsePathString(d).toPath()
+
+    private fun buildDizzySpiralPath(): Path = Path().apply {
+        val turns = 2.35f
+        val maxTheta = turns * 2f * PI.toFloat()
+        val maxRadius = 11.5f
+        val steps = 52
+        moveTo(0f, 0f)
+        for (i in 1..steps) {
+            val frac = i.toFloat() / steps
+            val theta = frac * maxTheta
+            val r = maxRadius * frac
+            lineTo(r * cos(theta), r * sin(theta))
+        }
+    }
 }

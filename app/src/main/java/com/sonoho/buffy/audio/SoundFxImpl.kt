@@ -79,7 +79,9 @@ class SoundFxImpl(private val context: Context) : SoundFx {
                     BeepSpec(480f, 620f, 0.10f, SfxWave.SINE, 0.04f),
                     BeepSpec(880f, 1320f, 0.12f, SfxWave.TRIANGLE, 0.06f),
                     BeepSpec(420f, 640f, 0.10f, SfxWave.SINE, 0.04f),
-                    BeepSpec(520f, 760f, 0.12f, SfxWave.TRIANGLE, 0.05f)
+                    BeepSpec(520f, 760f, 0.12f, SfxWave.TRIANGLE, 0.05f),
+                    BeepSpec(320f, 680f, 0.14f, SfxWave.SINE, 0.045f),
+                    BeepSpec(440f, 290f, 0.22f, SfxWave.TRIANGLE, 0.05f)
                 )
                 for (spec in knownBeeps) {
                     if (released) return@launch

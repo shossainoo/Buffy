@@ -157,6 +157,9 @@ object Constants {
     const val MSG_TUMBLE_LAND = "ওহো! কাত হয়ে গেলাম! 😮"
     const val MSG_TUMBLE_UPRIGHT = "সোজা হচ্ছি! 😮"
     const val MSG_TUMBLE_RECOVER = "উফ! ঠিক আছি 😄"
+    const val MSG_CONFUSED = "উফ! মাথা ঘুরছে 😵‍💫"
+    const val MSG_FLYING = "উড়ে যাচ্ছি! ✈️"
+    const val MSG_CRASH = "ধপাস! পড়ে গেলাম 😵"
     const val MSG_GYRO_LIVE = "জাইরোস্কোপ চালু! ফোন কাত করে দেখো 📱"
     const val MSG_GYRO_ENABLED = "সেন্সর চালু করা হয়েছে! ফোন কাত করে দেখো 📱"
     const val MSG_GYRO_OFF = "জাইরোস্কোপ বন্ধ। Gyro off. 📴"
@@ -177,6 +180,7 @@ object Constants {
     const val PATH_MOUTH_SMILE = "M107 152 Q120 163 133 152"
     const val PATH_MOUTH_OPEN_O = "M106 150 Q120 174 134 150Z"
     const val PATH_MOUTH_SLEEP_Z = "M114 155 Q120 158 126 155"
+    const val PATH_MOUTH_DIZZY_WAVY = "M104 156 Q112 148 120 156 Q128 164 136 156"
 
     const val PATH_RIBBON_TAIL_L = "M115 62 Q103 77 95 83 Q106 82 117 69Z"
     const val PATH_RIBBON_TAIL_R = "M125 62 Q137 77 145 83 Q134 82 123 69Z"

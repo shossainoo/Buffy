@@ -11,7 +11,10 @@ enum class Mode {
     SLEEP,
     LISTEN,
     TALK,
-    TUMBLE
+    TUMBLE,
+    CONFUSED,
+    HELD,
+    CRASH
 }
 
 enum class TumblePhase {
@@ -26,14 +29,17 @@ enum class EyeVariant {
     OPEN,
     HAPPY,
     SLEEP,
-    BLINK
+    BLINK,
+    DIZZY_SPIRAL,
+    CRASH_X
 }
 
 enum class MouthShape {
     SMILE,
     OPEN_O,
     SLEEP_Z,
-    SYNC
+    SYNC,
+    DIZZY_WAVY
 }
 
 enum class SensorOrientationState {
@@ -196,9 +202,29 @@ class Buffy2State {
     var bl = 0.0
     var nb = 2.6
     var blink = false
+    var eye = EyeVariant.OPEN
     var mouth = MouthShape.SMILE
     var tumbleAng = 0f
     var tumbleAv = 0f
+
+    // Hold-fly, crash, and dizzy states for Dual mode
+    var held = false
+    var holdPointerId = -1L
+    var holdOffsetX = 0f
+    var holdOffsetY = 0f
+    var holdLiftY = 0f
+    var holdTargetX = 0f
+    var holdTargetY = 0f
+    var holdLastMs = 0.0
+    var holdVx = 0f
+    var holdVy = 0f
+    var holdPeakY = 0f
+    var crashArmed = false
+    var crashT = 0f
+    var crashDir = 1
+    var confusedT = 0f
+    var shakeJitterX = 0f
+    var shakeJitterY = 0f
 }
 
 /**
@@ -239,6 +265,10 @@ class RenderPose {
     var eye = EyeVariant.OPEN
     var mouth = MouthShape.SMILE
     var mouthOpen = 0f
+    var dizzySpinDeg = 0f
+    var shakeJitterX = 0f
+    var shakeJitterY = 0f
+    var shakeActive = false
 
     // Buffy 2
     var b2Active = false
@@ -261,7 +291,11 @@ class RenderPose {
     var b2PupilX = 0f
     var b2PupilY = 0f
     var b2Blink = false
+    var b2Eye = EyeVariant.OPEN
     var b2Mouth = MouthShape.SMILE
+    var b2ShakeJitterX = 0f
+    var b2ShakeJitterY = 0f
+    var b2ShakeActive = false
 
     // Ball
     var ballActive = false

@@ -84,6 +84,7 @@ fun BuffyCanvas(
 
     val faceStroke55 = remember { Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val faceStroke48 = remember { Stroke(width = 4.8f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val dizzyStroke = remember { Stroke(width = 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val ballStroke = remember { Stroke(width = 1.6f) }
     val ballSeamStroke = remember { Stroke(width = 1.4f, cap = StrokeCap.Round) }
     val ribbonStroke = remember { Stroke(width = 1.2f) }
@@ -214,6 +215,7 @@ fun BuffyCanvas(
                     paths = paths,
                     faceStroke55 = faceStroke55,
                     faceStroke48 = faceStroke48,
+                    dizzyStroke = dizzyStroke,
                     ribbonStroke = ribbonStroke,
                     bandHiBrush = bandHiBrush,
                     bodyShadeBrush = bodyShadeBrush
@@ -227,6 +229,7 @@ fun BuffyCanvas(
                 paths = paths,
                 faceStroke55 = faceStroke55,
                 faceStroke48 = faceStroke48,
+                dizzyStroke = dizzyStroke,
                 bandHiBrush = bandHiBrush,
                 bodyShadeBrush = bodyShadeBrush
             )
@@ -296,15 +299,20 @@ private fun DrawScope.drawBuffy1(
     paths: BuffySvgPaths,
     faceStroke55: Stroke,
     faceStroke48: Stroke,
+    dizzyStroke: Stroke,
     bandHiBrush: Brush,
     bodyShadeBrush: Brush
 ) {
     withTransform({
-        translate(pose.bx, pose.by)
+        translate(pose.bx + pose.shakeJitterX, pose.by + pose.shakeJitterY)
         rotate(pose.rotDeg, pivot = Offset(120f, 222f))
         rotate(pose.tumbleDeg, pivot = Offset(120f, 140f))
         scale(pose.sx, pose.sy, pivot = Offset(120f, 222f))
     }) {
+        if (pose.shakeActive) {
+            drawShakeVibrationArcs(palette.face)
+        }
+
         // Tail
         withTransform({ rotate(pose.tailDeg, pivot = Offset(188f, 94f)) }) {
             drawPath(paths.tail, color = palette.band2, style = faceStroke55)
@@ -341,56 +349,25 @@ private fun DrawScope.drawBuffy1(
         drawOval(color = cheekColor, topLeft = Offset(68f - 11f, 157f - 6f), size = Size(22f, 12f))
         drawOval(color = cheekColor, topLeft = Offset(172f - 11f, 157f - 6f), size = Size(22f, 12f))
 
-        // Eyes
-        when (pose.eye) {
-            EyeVariant.HAPPY -> drawPath(paths.eyeHappy, color = palette.face, style = faceStroke55)
-            EyeVariant.SLEEP -> drawPath(paths.eyeSleep, color = palette.face, style = faceStroke55)
-            EyeVariant.BLINK -> drawPath(paths.eyeBlink, color = palette.face, style = faceStroke48)
-            EyeVariant.OPEN -> {
-                withTransform({ translate(pose.pupilX, pose.pupilY) }) {
-                    drawOval(
-                        color = palette.face,
-                        topLeft = Offset(80f - 7.5f, 138f - 9.5f),
-                        size = Size(15f, 19f)
-                    )
-                    drawCircle(color = Color.White, radius = 2.7f, center = Offset(83f, 134.5f))
-                    drawOval(
-                        color = palette.face,
-                        topLeft = Offset(160f - 7.5f, 138f - 9.5f),
-                        size = Size(15f, 19f)
-                    )
-                    drawCircle(color = Color.White, radius = 2.7f, center = Offset(163f, 134.5f))
-                }
-            }
-        }
+        drawBuffyEyes(
+            eye = pose.eye,
+            pupilX = pose.pupilX,
+            pupilY = pose.pupilY,
+            dizzySpinDeg = pose.dizzySpinDeg,
+            palette = palette,
+            paths = paths,
+            faceStroke55 = faceStroke55,
+            faceStroke48 = faceStroke48,
+            dizzyStroke = dizzyStroke
+        )
 
-        // Mouth
-        when (pose.mouth) {
-            MouthShape.SMILE -> drawPath(paths.mouthSmile, color = palette.face, style = faceStroke48)
-            MouthShape.SLEEP_Z -> drawPath(paths.mouthSleepZ, color = palette.face, style = faceStroke48)
-            MouthShape.OPEN_O -> {
-                drawPath(paths.mouthOpenO, color = palette.face)
-                drawPath(paths.mouthOpenO, color = palette.face, style = faceStroke48)
-            }
-            MouthShape.SYNC -> {
-                val p = paths.syncMouthScratch
-                p.reset()
-                if (pose.mouthOpen > 0.08f) {
-                    val dLow = 152f + pose.mouthOpen * 24f
-                    val dTop = 152f + pose.mouthOpen * 4f
-                    p.moveTo(107f, 152f)
-                    p.quadraticTo(120f, dLow, 133f, 152f)
-                    p.quadraticTo(120f, dTop, 107f, 152f)
-                    p.close()
-                    drawPath(p, color = palette.face)
-                    drawPath(p, color = palette.face, style = faceStroke48)
-                } else {
-                    p.moveTo(107f, 152f)
-                    p.quadraticTo(120f, 160f, 133f, 152f)
-                    drawPath(p, color = palette.face, style = faceStroke48)
-                }
-            }
-        }
+        drawBuffyMouth(
+            mouth = pose.mouth,
+            mouthOpen = pose.mouthOpen,
+            palette = palette,
+            paths = paths,
+            faceStroke48 = faceStroke48
+        )
 
         // Hands
         withTransform({ rotate(pose.armLDeg, pivot = Offset(54f, 150f)) }) {
@@ -408,16 +385,21 @@ private fun DrawScope.drawBuffy2(
     paths: BuffySvgPaths,
     faceStroke55: Stroke,
     faceStroke48: Stroke,
+    dizzyStroke: Stroke,
     ribbonStroke: Stroke,
     bandHiBrush: Brush,
     bodyShadeBrush: Brush
 ) {
     withTransform({
-        translate(pose.b2x, pose.b2y)
+        translate(pose.b2x + pose.b2ShakeJitterX, pose.b2y + pose.b2ShakeJitterY)
         rotate(pose.b2RotDeg, pivot = Offset(120f, 222f))
         rotate(pose.b2TumbleDeg, pivot = Offset(120f, 140f))
         scale(pose.b2sx, pose.b2sy, pivot = Offset(120f, 222f))
     }) {
+        if (pose.b2ShakeActive) {
+            drawShakeVibrationArcs(palette.face)
+        }
+
         withTransform({ rotate(pose.b2TailDeg, pivot = Offset(188f, 94f)) }) {
             drawPath(paths.tail, color = palette.b2Band2, style = faceStroke55)
         }
@@ -480,25 +462,25 @@ private fun DrawScope.drawBuffy2(
         drawOval(color = cheekColor, topLeft = Offset(68f - 11f, 157f - 6f), size = Size(22f, 12f))
         drawOval(color = cheekColor, topLeft = Offset(172f - 11f, 157f - 6f), size = Size(22f, 12f))
 
-        // Eyes
-        if (pose.b2Blink) {
-            drawPath(paths.eyeBlink, color = palette.face, style = faceStroke48)
-        } else {
-            withTransform({ translate(pose.b2PupilX, pose.b2PupilY) }) {
-                drawOval(color = palette.face, topLeft = Offset(80f - 7.5f, 138f - 9.5f), size = Size(15f, 19f))
-                drawCircle(color = Color.White, radius = 2.7f, center = Offset(83f, 134.5f))
-                drawOval(color = palette.face, topLeft = Offset(160f - 7.5f, 138f - 9.5f), size = Size(15f, 19f))
-                drawCircle(color = Color.White, radius = 2.7f, center = Offset(163f, 134.5f))
-            }
-        }
+        drawBuffyEyes(
+            eye = pose.b2Eye,
+            pupilX = pose.b2PupilX,
+            pupilY = pose.b2PupilY,
+            dizzySpinDeg = pose.dizzySpinDeg,
+            palette = palette,
+            paths = paths,
+            faceStroke55 = faceStroke55,
+            faceStroke48 = faceStroke48,
+            dizzyStroke = dizzyStroke
+        )
 
-        // Mouth
-        if (pose.b2Mouth == MouthShape.OPEN_O) {
-            drawPath(paths.mouthOpenO, color = palette.face)
-            drawPath(paths.mouthOpenO, color = palette.face, style = faceStroke48)
-        } else {
-            drawPath(paths.mouthSmile, color = palette.face, style = faceStroke48)
-        }
+        drawBuffyMouth(
+            mouth = pose.b2Mouth,
+            mouthOpen = 0f,
+            palette = palette,
+            paths = paths,
+            faceStroke48 = faceStroke48
+        )
 
         // Hands
         withTransform({ rotate(pose.b2ArmLDeg, pivot = Offset(54f, 150f)) }) {
@@ -508,6 +490,139 @@ private fun DrawScope.drawBuffy2(
             drawOval(color = palette.b2Hand, topLeft = Offset(196f - 10.5f, 166f - 12.5f), size = Size(21f, 25f))
         }
     }
+}
+
+private fun DrawScope.drawBuffyEyes(
+    eye: EyeVariant,
+    pupilX: Float,
+    pupilY: Float,
+    dizzySpinDeg: Float,
+    palette: BuffyPalette,
+    paths: BuffySvgPaths,
+    faceStroke55: Stroke,
+    faceStroke48: Stroke,
+    dizzyStroke: Stroke
+) {
+    when (eye) {
+        EyeVariant.HAPPY -> drawPath(paths.eyeHappy, color = palette.face, style = faceStroke55)
+        EyeVariant.SLEEP -> drawPath(paths.eyeSleep, color = palette.face, style = faceStroke55)
+        EyeVariant.BLINK -> drawPath(paths.eyeBlink, color = palette.face, style = faceStroke48)
+        EyeVariant.DIZZY_SPIRAL -> {
+            withTransform({
+                translate(80f, 138f)
+                rotate(dizzySpinDeg, pivot = Offset.Zero)
+            }) {
+                drawPath(paths.eyeDizzySpiral, color = palette.face, style = dizzyStroke)
+            }
+            withTransform({
+                translate(160f, 138f)
+                rotate(-dizzySpinDeg, pivot = Offset.Zero)
+            }) {
+                drawPath(paths.eyeDizzySpiral, color = palette.face, style = dizzyStroke)
+            }
+        }
+        EyeVariant.CRASH_X -> {
+            val r = 8.5f
+            drawLine(palette.face, Offset(80f - r, 138f - r), Offset(80f + r, 138f + r), strokeWidth = 5.2f, cap = StrokeCap.Round)
+            drawLine(palette.face, Offset(80f + r, 138f - r), Offset(80f - r, 138f + r), strokeWidth = 5.2f, cap = StrokeCap.Round)
+            drawLine(palette.face, Offset(160f - r, 138f - r), Offset(160f + r, 138f + r), strokeWidth = 5.2f, cap = StrokeCap.Round)
+            drawLine(palette.face, Offset(160f + r, 138f - r), Offset(160f - r, 138f + r), strokeWidth = 5.2f, cap = StrokeCap.Round)
+        }
+        EyeVariant.OPEN -> {
+            withTransform({ translate(pupilX, pupilY) }) {
+                drawOval(
+                    color = palette.face,
+                    topLeft = Offset(80f - 7.5f, 138f - 9.5f),
+                    size = Size(15f, 19f)
+                )
+                drawCircle(color = Color.White, radius = 2.7f, center = Offset(83f, 134.5f))
+                drawOval(
+                    color = palette.face,
+                    topLeft = Offset(160f - 7.5f, 138f - 9.5f),
+                    size = Size(15f, 19f)
+                )
+                drawCircle(color = Color.White, radius = 2.7f, center = Offset(163f, 134.5f))
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawBuffyMouth(
+    mouth: MouthShape,
+    mouthOpen: Float,
+    palette: BuffyPalette,
+    paths: BuffySvgPaths,
+    faceStroke48: Stroke
+) {
+    when (mouth) {
+        MouthShape.SMILE -> drawPath(paths.mouthSmile, color = palette.face, style = faceStroke48)
+        MouthShape.SLEEP_Z -> drawPath(paths.mouthSleepZ, color = palette.face, style = faceStroke48)
+        MouthShape.DIZZY_WAVY -> drawPath(paths.mouthDizzyWavy, color = palette.face, style = faceStroke48)
+        MouthShape.OPEN_O -> {
+            drawPath(paths.mouthOpenO, color = palette.face)
+            drawPath(paths.mouthOpenO, color = palette.face, style = faceStroke48)
+        }
+        MouthShape.SYNC -> {
+            val p = paths.syncMouthScratch
+            p.reset()
+            if (mouthOpen > 0.08f) {
+                val dLow = 152f + mouthOpen * 24f
+                val dTop = 152f + mouthOpen * 4f
+                p.moveTo(107f, 152f)
+                p.quadraticTo(120f, dLow, 133f, 152f)
+                p.quadraticTo(120f, dTop, 107f, 152f)
+                p.close()
+                drawPath(p, color = palette.face)
+                drawPath(p, color = palette.face, style = faceStroke48)
+            } else {
+                p.moveTo(107f, 152f)
+                p.quadraticTo(120f, 160f, 133f, 152f)
+                drawPath(p, color = palette.face, style = faceStroke48)
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawShakeVibrationArcs(color: Color) {
+    val arcColor = color.copy(alpha = 0.28f)
+    val st = Stroke(width = 3.2f, cap = StrokeCap.Round)
+    // Left and right vibration lines (🫨 style)
+    drawArc(
+        color = arcColor,
+        startAngle = 148f,
+        sweepAngle = 64f,
+        useCenter = false,
+        topLeft = Offset(26f, 84f),
+        size = Size(28f, 68f),
+        style = st
+    )
+    drawArc(
+        color = arcColor,
+        startAngle = 152f,
+        sweepAngle = 56f,
+        useCenter = false,
+        topLeft = Offset(16f, 92f),
+        size = Size(24f, 52f),
+        style = st
+    )
+    drawArc(
+        color = arcColor,
+        startAngle = -32f,
+        sweepAngle = 64f,
+        useCenter = false,
+        topLeft = Offset(186f, 84f),
+        size = Size(28f, 68f),
+        style = st
+    )
+    drawArc(
+        color = arcColor,
+        startAngle = -28f,
+        sweepAngle = 56f,
+        useCenter = false,
+        topLeft = Offset(200f, 92f),
+        size = Size(24f, 52f),
+        style = st
+    )
 }
 
 private fun DrawScope.drawFootball(

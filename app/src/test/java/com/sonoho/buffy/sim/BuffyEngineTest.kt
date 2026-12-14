@@ -469,4 +469,145 @@ class BuffyEngineTest {
         }
         assertEquals(Mode.SLEEP, engine.mode)
     }
+
+    @Test
+    fun `repeated phone shake triggers confused mode with dizzy spiral eyes and jitter`() {
+        val engine = BuffyEngine(random = Random(61))
+        engine.initClock(1.0)
+        engine.sensorLive = true
+
+        // Mild pickup (< 6.5 m/s^2) must NOT trigger confused mode
+        engine.applyLinearAcceleration(4.0f, 1.5f, 1.1)
+        engine.applyLinearAcceleration(-4.0f, 1.5f, 1.14)
+        assertEquals(Mode.IDLE, engine.mode)
+
+        // Repeated back-and-forth phone shake triggers CONFUSED (🫨 + 😵‍💫)
+        engine.applyLinearAcceleration(14f, 3f, 2.0)
+        engine.applyLinearAcceleration(-14f, -3f, 2.04)
+        engine.applyLinearAcceleration(13f, 2f, 2.08)
+        assertEquals(Mode.CONFUSED, engine.mode)
+
+        var t = 2.08
+        t += 0.016
+        engine.step(0.016f, t)
+        assertEquals(EyeVariant.DIZZY_SPIRAL, engine.pose.eye)
+        assertEquals(MouthShape.DIZZY_WAVY, engine.pose.mouth)
+        assertTrue(engine.pose.shakeActive)
+
+        // Recovers cleanly back to IDLE after ~2.5s
+        repeat(165) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(Mode.IDLE, engine.mode)
+        assertFalse(engine.pose.shakeActive)
+        assertEquals(EyeVariant.OPEN, engine.pose.eye)
+    }
+
+    @Test
+    fun `hold fly moves buffy in air and release causes floor crash with X eyes`() {
+        val engine = BuffyEngine(random = Random(71))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -140f, right = 380f, top = -220f, buffyCeilY = -240f)
+
+        engine.onBuffyHoldStart(1L, 120f, 140f, 0.0)
+        assertEquals(Mode.HELD, engine.mode)
+
+        var t = 0.0
+        var ms = 0.0
+        repeat(8) {
+            t += 0.016
+            ms += 16.0
+            engine.onBuffyHoldMove(1L, 120f + (it + 1) * 8f, 140f - (it + 1) * 12f, ms)
+            engine.step(0.016f, t)
+        }
+        assertEquals(Mode.HELD, engine.mode)
+        assertTrue("Holding & moving should fly Buffy right (bx=${engine.bxBuffy})", engine.bxBuffy > 30f)
+        assertTrue("Holding & moving should fly Buffy upward (y=${engine.y})", engine.y < -60f)
+
+        // Release finger -> falls onto floor and crashes (😵)
+        engine.onBuffyHoldRelease(1L, ms + 16.0)
+        assertEquals(Mode.AIR, engine.mode)
+
+        var sawCrash = false
+        var sawCrashXEyes = false
+        repeat(80) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.mode == Mode.CRASH) {
+                sawCrash = true
+                if (engine.pose.eye == EyeVariant.CRASH_X) sawCrashXEyes = true
+            }
+        }
+        assertTrue("Expected floor crash after release", sawCrash)
+        assertTrue("Expected X eyes during floor crash", sawCrashXEyes)
+
+        // Settles and recovers back to IDLE
+        repeat(120) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(Mode.IDLE, engine.mode)
+        assertEquals(0f, engine.y, 0.001f)
+    }
+
+    @Test
+    fun `dual mode supports hold fly crash and shake confused cleanly within bounds`() {
+        val engine = BuffyEngine(random = Random(83))
+        engine.initClock(0.0)
+        engine.sensorLive = true
+        engine.bounds = Bounds(left = -160f, right = 400f, top = -220f, buffyCeilY = -240f)
+        engine.toggleFootball()
+        engine.toggleDual()
+
+        // Hold Buffy 1 over the ball/Buffy 2 -> Buffy 1 stays HELD without being ejected from hold
+        engine.onBuffyHoldStart(10L, 120f, 140f, 0.0)
+        var t = 0.0
+        var ms = 0.0
+        repeat(10) {
+            t += 0.016
+            ms += 16.0
+            engine.onBuffyHoldMove(10L, 120f + engine.b2.x, 120f, ms)
+            engine.step(0.016f, t)
+            assertEquals(Mode.HELD, engine.mode)
+        }
+        engine.onBuffyHoldRelease(10L, ms + 16.0)
+
+        // Hold and drop Buffy 2 to floor crash in Dual mode
+        engine.onBuffy2HoldStart(20L, 120f + engine.b2.x, 140f + engine.b2.y, ms + 32.0)
+        assertTrue(engine.b2.held)
+        repeat(8) {
+            t += 0.016
+            ms += 16.0
+            engine.onBuffy2HoldMove(20L, 140f, 40f, ms + 32.0)
+            engine.step(0.016f, t)
+        }
+        engine.onBuffy2HoldRelease(20L, ms + 48.0)
+
+        var sawB2CrashX = false
+        repeat(120) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.b2.crashT > 0f && engine.pose.b2Eye == EyeVariant.CRASH_X) {
+                sawB2CrashX = true
+            }
+            assertFalse(engine.bxBuffy.isNaN())
+            assertFalse(engine.b2.x.isNaN())
+            assertFalse(engine.ball.x.isNaN())
+        }
+        assertTrue("Expected Buffy 2 crash X-eyes in Dual mode", sawB2CrashX)
+
+        // Wait for Buffy 1 & 2 recovery, then shake phone -> both enter dizzy confused state
+        repeat(120) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        engine.applyLinearAcceleration(14f, 3f, t + 0.02)
+        engine.applyLinearAcceleration(-14f, -3f, t + 0.06)
+        engine.applyLinearAcceleration(13f, 2f, t + 0.10)
+        engine.step(0.016f, t + 0.12)
+        assertEquals(Mode.CONFUSED, engine.mode)
+        assertTrue(engine.b2.confusedT > 0f)
+        assertEquals(EyeVariant.DIZZY_SPIRAL, engine.pose.b2Eye)
+    }
 }

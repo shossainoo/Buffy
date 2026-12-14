@@ -56,6 +56,9 @@
     <string name="msg_tumble_land">ওহো! কাত হয়ে গেলাম! 😮</string>
     <string name="msg_tumble_upright">সোজা হচ্ছি! 😮</string>
     <string name="msg_tumble_recover">উফ! ঠিক আছি 😄</string>
+    <string name="msg_confused">উফ! মাথা ঘুরছে 😵‍💫</string>
+    <string name="msg_flying">উড়ে যাচ্ছি! ✈️</string>
+    <string name="msg_crash">ধপাস! পড়ে গেলাম 😵</string>
     <string name="msg_gyro_live">জাইরোস্কোপ চালু! ফোন কাত করে দেখো 📱</string>
     <string name="msg_gyro_enabled">সেন্সর চালু করা হয়েছে! ফোন কাত করে দেখো 📱</string>
     <string name="msg_gyro_off">জাইরোস্কোপ বন্ধ। Gyro off. 📴</string>
