@@ -7,7 +7,7 @@ Native Kotlin + Jetpack Compose port of the interactive single-file app [`Buffy.
 - **Native 60 fps Vector Character**: Exact `240x240` SVG paths parsed with Compose `PathParser` and drawn on a single `Canvas` driven by `withFrameNanos`, with spring-damped secondary motion, 9 behavior modes (`idle`, `crouch`, `air`, `dance`, `wave`, `sleep`, `listen`, `talk`, `tumble`), eye tracking/blinking, floating emoji particles, and bundled **Noto Sans Bengali** typography.
 - **Interactive Controls & Football**:
   - Action dock: **লাফ** (Jump), **নাচ** (Dance), **হাত** (Wave), **ঘুম** (Sleep toggle), **ফুটবল** (Football toggle), **Dual** (Second teal Buffy with animated ribbon, visible in football mode), and **Audio** (Voice chat, hidden in football mode).
-  - Top bar: Awake/Asleep status indicator, **Settings** popover (`Buffy সাইজ` 40–300 px, `বলের সাইজ` 60–170%, `ভয়েস মোড` Echo/Speech, `রিসেট`, persisted in DataStore under `buffy_sz_v2`), **Gyroscope** toggle, and **Mute** toggle (`🔊`/`🔇`).
+  - Top bar: Awake/Asleep status indicator, **Settings** popover (`Buffy সাইজ` 40–300 px, `বলের সাইজ` 60–170%, `ভয়েস মোড` Echo/Speech, `থিম` Auto/Light/Dark, `রিসেট`, persisted in DataStore under `buffy_sz_v2`), **Gyroscope** toggle, and **Mute** toggle (`🔊`/`🔇`).
   - Gestures: Tap Buffy to jump (or kick nearby ball), drag/flick/hold the football for velocity throws or power shots, tap Buffy 2 to jump.
 - **Sensors & Rotation**: Tilt hysteresis (`40°`/`20°`) with accelerometer `atan2` fallback, `0.7 s` cooldown, and configuration-change screen rotation tumble without recreating the Activity.
 - **Redesigned Audio & Baby-Robot Voice (`BuffyAudio`)**:
@@ -37,7 +37,7 @@ Signing environment variables (alternatively use gitignored `keystore.properties
 ## Install
 
 ```bash
-adb install -r dist/Buffy-v1.0.0-release.apk
+adb install -r dist/Buffy-v1.0.1-release.apk
 # or debug build:
 adb install -r dist/Buffy-debug.apk
 ```

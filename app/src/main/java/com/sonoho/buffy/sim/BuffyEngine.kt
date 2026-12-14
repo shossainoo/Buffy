@@ -3,12 +3,20 @@ package com.sonoho.buffy.sim
 import com.sonoho.buffy.sim.Constants.AUDIO_FRAME_MS
 import com.sonoho.buffy.sim.Constants.AUTO_SLEEP_SEC
 import com.sonoho.buffy.sim.Constants.BALL_G
+import com.sonoho.buffy.sim.Constants.BALL_QUAD_AIR_DRAG
+import com.sonoho.buffy.sim.Constants.BALL_RESTITUTION_BUFFY
+import com.sonoho.buffy.sim.Constants.BALL_RESTITUTION_CEIL
+import com.sonoho.buffy.sim.Constants.BALL_RESTITUTION_FLOOR
+import com.sonoho.buffy.sim.Constants.BALL_RESTITUTION_WALL
 import com.sonoho.buffy.sim.Constants.BALL_STEP_PCT
+import com.sonoho.buffy.sim.Constants.BALL_SURFACE_FRICTION
 import com.sonoho.buffy.sim.Constants.BASE_BR
-import com.sonoho.buffy.sim.Constants.BUFFY_BODY_HALF_H
-import com.sonoho.buffy.sim.Constants.BUFFY_BODY_HALF_W
+import com.sonoho.buffy.sim.Constants.BUFFY_BODY_CORNER_RADIUS
 import com.sonoho.buffy.sim.Constants.BUFFY_CENTER_X
 import com.sonoho.buffy.sim.Constants.BUFFY_CENTER_Y
+import com.sonoho.buffy.sim.Constants.BUFFY_CORE_HALF_H
+import com.sonoho.buffy.sim.Constants.BUFFY_CORE_HALF_W
+import com.sonoho.buffy.sim.Constants.BUFFY_MASS_RATIO_BASE
 import com.sonoho.buffy.sim.Constants.BUFFY_MIN_SEP_Y
 import com.sonoho.buffy.sim.Constants.BUFFY_STEP_PX
 import com.sonoho.buffy.sim.Constants.DEFAULT_BALL_PCT
@@ -42,6 +50,7 @@ import com.sonoho.buffy.sim.Constants.MSG_TUMBLE_RECOVER
 import com.sonoho.buffy.sim.Constants.MSG_TUMBLE_UPRIGHT
 import com.sonoho.buffy.sim.Constants.MSG_WAKE
 import com.sonoho.buffy.sim.Constants.MSG_WAVE
+import com.sonoho.buffy.sim.Constants.PHYSICS_SUBSTEPS
 import com.sonoho.buffy.sim.Constants.POKE_MESSAGES
 import com.sonoho.buffy.sim.Constants.RAD_TO_DEG
 import com.sonoho.buffy.sim.Constants.SENSOR_COOLDOWN_SEC
@@ -72,6 +81,7 @@ import com.sonoho.buffy.sim.Constants.V_REDUCED
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
@@ -163,7 +173,12 @@ class BuffyEngine(
         private set
     var sensorTiltNorm: Float = 0f
         private set
+    var sensorGravityX: Float = 0f
+        private set
+    var sensorGravityY: Float = 1f
+        private set
     var lastSensorTriggerSec: Double = -10.0
+    private var lastShakeHopSec: Double = -10.0
 
     var bounds: Bounds = Bounds()
 
@@ -305,6 +320,8 @@ class BuffyEngine(
     fun toggleFootball() {
         touchActivity()
         ball.active = !ball.active
+        ball.drag.clear()
+        ball.sq.reset(0f)
         uiBridge?.onFootballChanged(ball.active)
         if (ball.active) {
             uiBridge?.onStopVoiceRequested()
@@ -344,11 +361,17 @@ class BuffyEngine(
             b2.kickT = 0f
             b2.cd = 0f
             b2.boostT = 0.4f
+            b2.tumbleAng = 0f
+            b2.tumbleAv = 0f
             sp2.sy.vel += 0.18f
             sp2.sx.vel -= 0.15f
             uiBridge?.onSay(MSG_DUAL_START, 4000L)
             pop("🎀", 3, 50f, b2.x)
-            soundBridge?.playBeep(520f, 780f, 0.14f, SfxWave.TRIANGLE, 0.06f)
+        } else {
+            b2.tumbleAng = 0f
+            b2.tumbleAv = 0f
+            b2.kickT = 0f
+            b2.boostT = 0f
         }
     }
 
@@ -369,6 +392,7 @@ class BuffyEngine(
             uiBridge?.onStopVoiceRequested()
         }
         val wasSleep = mode == Mode.SLEEP
+        if (mode == Mode.TUMBLE) return
         if (ball.active && !wasSleep) {
             val cx = 120f + bxBuffy
             val dist = hypot(ball.x - cx, ball.y - (160f + y))
@@ -400,8 +424,37 @@ class BuffyEngine(
 
     fun tapBuffy2() {
         touchActivity()
+        if (mode == Mode.TUMBLE) return
         if (mode == Mode.SLEEP) wake()
-        if (b2.active && b2.y == 0f) {
+        if (!b2.active) return
+        if (ball.active && mode != Mode.SLEEP) {
+            val c2x = BUFFY_CENTER_X + b2.x
+            val dist = hypot(ball.x - c2x, ball.y - (160f + b2.y))
+            if (dist < 125f) {
+                val b = bounds
+                var dir = if (ball.x >= c2x) 1 else -1
+                if (ball.x < b.left + 72f) dir = 1
+                else if (ball.x > b.right - 72f) dir = -1
+                ball.vx = dir * (280f + random.nextFloat() * 150f)
+                ball.vy = -480f - random.nextFloat() * 140f
+                ball.av = (ball.vx / ballRadius) * 1.35f
+                ball.passReady = true
+                ball.lastKicker = 2
+                b2.vx -= dir * 45f
+                b2.kickT = 0.24f
+                b2.kickSide = dir
+                b2.kickPow = 1f
+                sp2.sx.vel += 0.15f
+                sp2.sy.vel -= 0.13f
+                sp2.bow.vel -= dir * 10f
+                soundBridge?.playKick(1f)
+                pop("🎀", 2, 45f, b2.x)
+                uiBridge?.onSay(pick(KICK_MESSAGES), 2200L)
+                return
+            }
+        }
+        if (b2.y >= -4f) {
+            b2.y = 0f
             b2.vy = -jumpVelocity * 0.9f
             b2.boostT = 0.6f
             sp2.sy.vel += 0.16f
@@ -570,6 +623,7 @@ class BuffyEngine(
         if (b2.active) {
             b2.vx += tumbleDir * 260f
             b2.vy = -260f
+            b2.tumbleAv = tumbleDir * (if (reducedMotion) 3.0f else 5.0f)
             sp2.bow.vel += tumbleDir * 14f
         }
     }
@@ -586,6 +640,9 @@ class BuffyEngine(
         }
         if (deg == null) return
         sensorTiltNorm = clamp(deg / TILT_NORM_MAX_DEG, -1f, 1f)
+        val rad = deg / RAD_TO_DEG
+        sensorGravityX = clamp(sin(rad), -1f, 1f)
+        sensorGravityY = clamp(abs(cos(rad)), 0.35f, 1f)
 
         var nextState = sensorState
         if (deg > TILT_HIGH_DEG) nextState = SensorOrientationState.LAND_RIGHT
@@ -603,6 +660,59 @@ class BuffyEngine(
             }
             triggerOrientationTumble(dir, nextState != SensorOrientationState.PORTRAIT)
         }
+    }
+
+    /**
+     * Applies real inertial pseudo-forces from linear device acceleration (shake / jolt).
+     * Inputs are in screen-aligned m/s^2 (+X right, +Y down in SVG coordinates).
+     */
+    fun applyLinearAcceleration(axSvgMps2: Float, aySvgMps2: Float, nowSec: Double = currentNowSec) {
+        if (!sensorLive || mode == Mode.SLEEP || mode == Mode.TUMBLE) return
+        val mag = hypot(axSvgMps2, aySvgMps2)
+        if (mag < 4.2f) return
+        touchActivity(nowSec)
+        val impX = clamp(axSvgMps2 * 14f, -260f, 260f)
+        val impY = clamp(aySvgMps2 * 14f, -260f, 260f)
+
+        if (ball.active && !ball.drag.active) {
+            ball.vx = clamp(ball.vx + impX, -780f, 780f)
+            if (aySvgMps2 < -4.5f || ball.y < ballFloorY - 2f) {
+                ball.vy = clamp(ball.vy + impY, -680f, 450f)
+            }
+            ball.av = (ball.vx / ballRadius) * 0.9f
+        }
+        vxBuffy = clamp(vxBuffy + impX * 0.35f, -420f, 420f)
+        if (b2.active) {
+            b2.vx = clamp(b2.vx + impX * 0.35f, -420f, 420f)
+        }
+        if (aySvgMps2 < -7.5f && (nowSec - lastShakeHopSec) > 0.35) {
+            lastShakeHopSec = nowSec
+            if (mode == Mode.IDLE && y == 0f) {
+                jump(1, 0.78f)
+            }
+            if (b2.active && b2.y >= -2f) {
+                b2.y = 0f
+                b2.vy = -jumpVelocity * 0.72f
+            }
+        }
+    }
+
+    fun syncSensorStateToNeutral(nowSec: Double = currentNowSec, applyCooldown: Boolean = false) {
+        sensorState = SensorOrientationState.PORTRAIT
+        sensorTiltNorm = 0f
+        sensorGravityX = 0f
+        sensorGravityY = 1f
+        if (applyCooldown) {
+            lastSensorTriggerSec = nowSec
+        }
+    }
+
+    fun resetSensors() {
+        sensorLive = false
+        sensorState = SensorOrientationState.PORTRAIT
+        sensorTiltNorm = 0f
+        sensorGravityX = 0f
+        sensorGravityY = 1f
     }
 
     fun getDefaultIdleMessage(): String {
@@ -635,7 +745,6 @@ class BuffyEngine(
         currentNowSec = nowSec
         val t = nowSec.toFloat()
 
-        mt += dt
         pt.reset()
 
         // Update particles without allocations
@@ -653,302 +762,25 @@ class BuffyEngine(
             enterSleep(MSG_SLEEP_AUTO)
         }
 
-        stepPhysics(dt)
-
-        when (mode) {
-            Mode.IDLE -> {
-                if (y < 0f) {
-                    y = min(0f, y + 180f * dt)
-                    vy = 0f
-                }
-                val b = sin(t * 2.2f)
-                val runSwing = sin(t * 12f) * clamp(abs(vxBuffy) / 180f, 0f, 1f)
-                pt.sy = 1f + 0.02f * b
-                pt.sx = 1f - 0.012f * b
-                pt.rot = sin(t * 0.8f) * 1.1f
-                pt.aL = 4f + 3f * sin(t * 1.5f) + runSwing * 26f
-                pt.aR = 4f - 3f * sin(t * 1.5f) - runSwing * 26f
-                pt.cheek = 0.35f
-                pt.tail = b * 2f
-            }
-            Mode.SLEEP -> {
-                if (y < 0f) {
-                    y = min(0f, y + 220f * dt)
-                    vy = 0f
-                }
-                val s = sin(t * 1.2f)
-                pt.sy = 1f + 0.032f * s
-                pt.sx = 1f - 0.018f * s
-                pt.rot = 2.8f
-                pt.face = EyeVariant.SLEEP
-                pt.mouth = MouthShape.SLEEP_Z
-                if (nowSec > nz) {
-                    nz = nowSec + 1.5
-                    pop("💤", 1, 28f)
-                }
-            }
-            Mode.CROUCH -> {
-                pt.sx = 1.07f
-                pt.sy = 0.92f
-                pt.aL = -5f
-                pt.aR = -5f
-                if (mt > 0.09f) {
-                    mode = Mode.AIR
-                    mt = 0f
-                    vy = -jumpVelocity * hopHeightMult
-                    hitCeil = false
-                    soundBridge?.playBeep(260f, 520f, 0.15f, SfxWave.SINE, 0.05f)
-                }
-            }
-            Mode.AIR -> {
-                val ceilY = bounds.buffyCeilY
-                y += vy * dt
-                vy += G * dt
-                if (y <= ceilY) {
-                    y = ceilY
-                    if (vy < 0f) {
-                        vy = 0f
-                        if (!hitCeil) {
-                            hitCeil = true
-                            sp.sy.vel -= 0.12f
-                            sp.sx.vel += 0.12f
-                            soundBridge?.playBeep(360f, 220f, 0.08f, SfxWave.SINE, 0.03f)
-                        }
-                    }
-                }
-                pt.sy = 1f + min(0.06f, abs(vy) / 9000f)
-                pt.sx = 2f - pt.sy
-                val armDrag = clamp(92f + vy * 0.038f, 68f, 128f)
-                pt.aL = armDrag
-                pt.aR = armDrag
-                pt.spread = 5f
-                pt.mouth = MouthShape.OPEN_O
-                if (y >= 0f) {
-                    y = 0f
-                    vy = 0f
-                    hitCeil = false
-                    sp.sy.vel -= 0.14f
-                    sp.sx.vel += 0.13f
-                    hops--
-                    soundBridge?.playBeep(160f, 85f, 0.1f, SfxWave.SINE, 0.04f)
-                    mode = if (hops > 0) Mode.CROUCH else Mode.IDLE
-                    mt = 0f
-                }
-            }
-            Mode.DANCE -> {
-                val s = sin(t * 8.5f)
-                y += vy * dt
-                vy += G * dt
-                if (y >= 0f) {
-                    y = 0f
-                    vy = -(if (reducedMotion) 110f else 250f)
-                    sp.sy.vel -= 0.11f
-                    sp.sx.vel += 0.11f
-                }
-                vxBuffy += s * (if (reducedMotion) 55f else 190f) * dt
-                pt.rot = s * (if (reducedMotion) 1.5f else 5.5f)
-                pt.sy = 1f + min(0.05f, abs(vy) / 9000f)
-                pt.sx = 2f - pt.sy
-                pt.aL = 58f + 46f * s
-                pt.aR = 58f - 46f * s
-                pt.spread = 4f * abs(s)
-                pt.mouth = MouthShape.OPEN_O
-                pt.cheek = 0.55f
-                if (random.nextFloat() < 0.04f) pop("✨")
-                if (mt > 3.2f) {
-                    if (y < 0f) {
-                        mode = Mode.AIR
-                        hops = 0
-                    } else {
-                        mode = Mode.IDLE
-                        y = 0f
-                        vy = 0f
-                    }
-                }
-            }
-            Mode.WAVE -> {
-                val w = sin(t * 13f)
-                pt.aR = 112f + 24f * w
-                pt.aL = 16f - 4f * w
-                pt.rot = -4.2f - 2.2f * w
-                pt.sy = 1.015f + 0.015f * w
-                pt.sx = 0.99f - 0.01f * w
-                pt.tail = -w * 6f
-                if (y < 0f) {
-                    y = min(0f, y + 220f * dt)
-                    vy = 0f
-                }
-                pt.mouth = MouthShape.OPEN_O
-                if (mt > 2.2f) mode = Mode.IDLE
-            }
-            Mode.LISTEN -> {
-                touchActivity(nowSec)
-                if (micLevel > 0.14f) {
-                    sp.sy.vel += micLevel * 0.09f
-                    sp.sx.vel -= micLevel * 0.08f
-                }
-                pt.rot = 4.5f + sin(t * 2.8f) * 2f
-                pt.aL = 26f + micLevel * 24f
-                pt.aR = 26f + micLevel * 24f
-                pt.sy = 1.02f + micLevel * 0.05f
-                pt.sx = 0.98f - micLevel * 0.04f
-                pt.cheek = 0.5f
-                pt.tail = sin(t * 5f) * 5f
-            }
-            Mode.TALK -> {
-                touchActivity(nowSec)
-                val amp = if (muted) {
-                    max(0f, sin(t * 22f) * 0.65f + 0.35f)
-                } else {
-                    externalVoiceAmp
-                }
-                voiceAmp = voiceAmp * 0.4f + amp * 0.6f
-                if (voiceAmp > SYLLABLE_PULSE_THRESH && (nowSec - lastSylPulseSec) > SYLLABLE_PULSE_MIN_GAP_SEC) {
-                    lastSylPulseSec = nowSec
-                    sp.sy.vel += voiceAmp * 0.14f
-                    sp.sx.vel -= voiceAmp * 0.12f
-                    if (y == 0f && voiceAmp > VOCAL_HOP_THRESH && random.nextFloat() < VOCAL_HOP_PROB) {
-                        vy = VOCAL_HOP_VY
-                    }
-                }
-                if (y < 0f || vy < 0f) {
-                    y += vy * dt
-                    vy += G * dt
-                    if (y >= 0f) {
-                        y = 0f
-                        vy = 0f
-                        sp.sy.vel -= 0.1f
-                        sp.sx.vel += 0.1f
-                    }
-                }
-                val w = sin(t * 11f)
-                pt.rot = w * 4.5f * voiceAmp
-                pt.aL = 28f + voiceAmp * 58f + w * 12f
-                pt.aR = 28f + voiceAmp * 58f - w * 12f
-                pt.sy = 1f + voiceAmp * 0.05f
-                pt.sx = 1f - voiceAmp * 0.04f
-                pt.cheek = 0.55f
-                pt.tail = w * 8f
-                if (muted && nowSec >= mutedTalkEndSec && y == 0f) {
-                    voiceAmp = 0f
-                    mode = Mode.IDLE
-                    mt = 0f
-                }
-            }
-            Mode.TUMBLE -> {
-                tumbleT += dt
-                when (tumblePhase) {
-                    TumblePhase.DELAY -> {
-                        val wob = sin(tumbleT * 28f) * 3f
-                        pt.rot = tumbleDir * 8f + wob
-                        pt.sx = 1.05f
-                        pt.sy = 0.95f
-                        pt.aL = 75f
-                        pt.aR = 75f
-                        pt.mouth = MouthShape.OPEN_O
-                        if (tumbleT >= 0.24f) {
-                            tumblePhase = TumblePhase.FALL
-                            tumbleT = 0f
-                            vy = -(if (reducedMotion) 240f else 390f)
-                            vxBuffy = tumbleDir * (if (reducedMotion) 180f else 330f)
-                            tumbleAv = tumbleDir * (if (reducedMotion) 3.2f else 5.4f)
-                            soundBridge?.playBeep(310f, 540f, 0.14f, SfxWave.SINE, 0.05f)
-                        }
-                    }
-                    TumblePhase.FALL -> {
-                        val ceilY = bounds.buffyCeilY
-                        y += vy * dt
-                        vy += G * dt
-                        if (y <= ceilY) {
-                            y = ceilY
-                            if (vy < 0f) vy = 0f
-                        }
-                        tumbleAng += tumbleAv * dt
-                        tumbleAng = clamp(tumbleAng, -1.52f, 1.52f)
-                        tumbleAv *= exp((-1.4f * dt).toDouble()).toFloat()
-                        pt.aL = 120f
-                        pt.aR = 120f
-                        pt.mouth = MouthShape.OPEN_O
-                        pt.cheek = 0.55f
-                        if (y >= 0f) {
-                            y = 0f
-                            if (vy > 155f) {
-                                soundBridge?.playBounce(vy * 1.6f)
-                                vy = -vy * 0.32f
-                                vxBuffy *= 0.72f
-                                tumbleAv *= 0.5f
-                                sp.sy.vel -= 0.18f
-                                sp.sx.vel += 0.18f
-                                if (!tumbleBumped) {
-                                    tumbleBumped = true
-                                    pop("💫", 2, 40f)
-                                }
-                            } else {
-                                vy = 0f
-                                tumblePhase = TumblePhase.REST
-                                tumbleT = 0f
-                                tumbleAv = 0f
-                                soundBridge?.playBounce(240f)
-                                sp.sy.vel -= 0.14f
-                                sp.sx.vel += 0.14f
-                            }
-                        }
-                    }
-                    TumblePhase.REST -> {
-                        vxBuffy *= exp((-5.5f * dt).toDouble()).toFloat()
-                        val targetSide = tumbleDir * 1.38f
-                        tumbleAng += (targetSide - tumbleAng) * min(1f, dt * 8f)
-                        pt.aL = 45f
-                        pt.aR = 45f
-                        pt.mouth = MouthShape.OPEN_O
-                        pt.cheek = 0.5f
-                        if (tumbleT >= 0.42f) {
-                            tumblePhase = TumblePhase.RECOVER
-                            tumbleT = 0f
-                            vy = -210f
-                            sp.sy.vel += 0.16f
-                            sp.sx.vel -= 0.14f
-                            soundBridge?.playBeep(280f, 480f, 0.12f, SfxWave.SINE, 0.04f)
-                        }
-                    }
-                    TumblePhase.RECOVER -> {
-                        y += vy * dt
-                        vy += G * dt
-                        if (y >= 0f) {
-                            y = 0f
-                            vy = 0f
-                        }
-                        tumbleAng *= exp((-10f * dt).toDouble()).toFloat()
-                        pt.aL = 32f
-                        pt.aR = 32f
-                        pt.mouth = MouthShape.SMILE
-                        if (tumbleT >= 0.48f && y == 0f) {
-                            tumbleAng = 0f
-                            tumbleAv = 0f
-                            tumblePhase = TumblePhase.NONE
-                            val resume = prevMode
-                            mode = Mode.IDLE
-                            mt = 0f
-                            uiBridge?.onSleepChanged(false)
-                            uiBridge?.onSay(MSG_TUMBLE_RECOVER, 2200L)
-                            when (resume) {
-                                Mode.DANCE -> act("dance", false)
-                                Mode.WAVE -> act("wave", false)
-                                Mode.SLEEP -> enterSleep(MSG_SLEEP_RESUME)
-                                else -> Unit
-                            }
-                        }
-                    }
-                    TumblePhase.NONE -> {
-                        mode = Mode.IDLE
-                    }
-                }
+        // Sub-stepped rigid-body physics & vertical integration to prevent tunneling
+        if (dt > 0f) {
+            val subDt = dt / PHYSICS_SUBSTEPS
+            repeat(PHYSICS_SUBSTEPS) {
+                stepVerticalMode(subDt, t, nowSec)
+                stepPhysics(subDt)
             }
         }
+
+        // Once-per-frame pose targets, autonomous behavior, and spring smoothing
+        updatePoseTargetsForMode(dt, t, nowSec)
 
         if (mode != Mode.TUMBLE && tumbleAng != 0f) {
             tumbleAng *= exp((-12f * dt).toDouble()).toFloat()
             if (abs(tumbleAng) < 0.005f) tumbleAng = 0f
+        }
+        if (mode != Mode.TUMBLE && b2.tumbleAng != 0f) {
+            b2.tumbleAng *= exp((-12f * dt).toDouble()).toFloat()
+            if (abs(b2.tumbleAng) < 0.005f) b2.tumbleAng = 0f
         }
 
         if (kickT > 0f) {
@@ -984,6 +816,554 @@ class BuffyEngine(
         }
     }
 
+    private fun settleToGroundWithGravity(dt: Float) {
+        if (y < 0f || vy != 0f) {
+            y += vy * dt
+            vy += G * dt
+            val ceilY = bounds.buffyCeilY
+            if (y <= ceilY) {
+                y = ceilY
+                if (vy < 0f) vy = 0f
+            }
+            if (y >= 0f) {
+                val impact = vy
+                y = 0f
+                vy = 0f
+                if (impact > 90f) {
+                    sp.sy.vel -= clamp(impact / 2800f, 0.04f, 0.16f)
+                    sp.sx.vel += clamp(impact / 3000f, 0.04f, 0.15f)
+                    soundBridge?.playBeep(160f, 85f, 0.1f, SfxWave.SINE, 0.035f)
+                }
+            }
+        }
+    }
+
+    private fun stepVerticalMode(dt: Float, t: Float, nowSec: Double) {
+        mt += dt
+        when (mode) {
+            Mode.IDLE, Mode.SLEEP, Mode.WAVE, Mode.LISTEN -> {
+                settleToGroundWithGravity(dt)
+                if (mode == Mode.WAVE && mt > 2.2f) {
+                    mode = Mode.IDLE
+                    mt = 0f
+                }
+            }
+            Mode.CROUCH -> {
+                if (mt > 0.09f) {
+                    mode = Mode.AIR
+                    mt = 0f
+                    vy = -jumpVelocity * hopHeightMult
+                    hitCeil = false
+                    soundBridge?.playBeep(260f, 520f, 0.15f, SfxWave.SINE, 0.05f)
+                }
+            }
+            Mode.AIR -> {
+                val ceilY = bounds.buffyCeilY
+                y += vy * dt
+                vy += G * dt
+                if (y <= ceilY) {
+                    y = ceilY
+                    if (vy < 0f) {
+                        vy = 0f
+                        if (!hitCeil) {
+                            hitCeil = true
+                            sp.sy.vel -= 0.12f
+                            sp.sx.vel += 0.12f
+                            soundBridge?.playBeep(360f, 220f, 0.08f, SfxWave.SINE, 0.03f)
+                        }
+                    }
+                }
+                if (y >= 0f) {
+                    y = 0f
+                    vy = 0f
+                    hitCeil = false
+                    sp.sy.vel -= 0.14f
+                    sp.sx.vel += 0.13f
+                    hops--
+                    soundBridge?.playBeep(160f, 85f, 0.1f, SfxWave.SINE, 0.04f)
+                    mode = if (hops > 0) Mode.CROUCH else Mode.IDLE
+                    mt = 0f
+                }
+            }
+            Mode.DANCE -> {
+                val s = sin(t * 8.5f)
+                y += vy * dt
+                vy += G * dt
+                if (y >= 0f && vy >= 0f) {
+                    y = 0f
+                    vy = -(if (reducedMotion) 110f else 250f)
+                    sp.sy.vel -= 0.11f
+                    sp.sx.vel += 0.11f
+                }
+                vxBuffy += s * (if (reducedMotion) 55f else 190f) * dt
+                if (mt > 3.2f) {
+                    if (y < 0f) {
+                        mode = Mode.AIR
+                        hops = 0
+                    } else {
+                        mode = Mode.IDLE
+                        y = 0f
+                        vy = 0f
+                    }
+                }
+            }
+            Mode.TALK -> {
+                if (y < 0f || vy < 0f) {
+                    y += vy * dt
+                    vy += G * dt
+                    val ceilY = bounds.buffyCeilY
+                    if (y <= ceilY) {
+                        y = ceilY
+                        if (vy < 0f) vy = 0f
+                    }
+                    if (y >= 0f) {
+                        y = 0f
+                        vy = 0f
+                        sp.sy.vel -= 0.1f
+                        sp.sx.vel += 0.1f
+                    }
+                }
+                if (muted && nowSec >= mutedTalkEndSec && y == 0f) {
+                    voiceAmp = 0f
+                    mode = Mode.IDLE
+                    mt = 0f
+                }
+            }
+            Mode.TUMBLE -> {
+                tumbleT += dt
+                when (tumblePhase) {
+                    TumblePhase.DELAY -> {
+                        if (tumbleT >= 0.24f) {
+                            tumblePhase = TumblePhase.FALL
+                            tumbleT = 0f
+                            vy = -(if (reducedMotion) 240f else 390f)
+                            vxBuffy = tumbleDir * (if (reducedMotion) 180f else 330f)
+                            tumbleAv = tumbleDir * (if (reducedMotion) 3.2f else 5.4f)
+                            soundBridge?.playBeep(310f, 540f, 0.14f, SfxWave.SINE, 0.05f)
+                        }
+                    }
+                    TumblePhase.FALL -> {
+                        val ceilY = bounds.buffyCeilY
+                        y += vy * dt
+                        vy += G * dt
+                        if (y <= ceilY) {
+                            y = ceilY
+                            if (vy < 0f) vy = 0f
+                        }
+                        tumbleAng += tumbleAv * dt
+                        tumbleAng = clamp(tumbleAng, -1.52f, 1.52f)
+                        tumbleAv *= exp((-1.4f * dt).toDouble()).toFloat()
+                        if (b2.active) {
+                            b2.tumbleAng += b2.tumbleAv * dt
+                            b2.tumbleAng = clamp(b2.tumbleAng, -1.52f, 1.52f)
+                            b2.tumbleAv *= exp((-1.4f * dt).toDouble()).toFloat()
+                        }
+                        if (y >= 0f) {
+                            y = 0f
+                            if (vy > 155f) {
+                                soundBridge?.playBounce(vy * 1.6f)
+                                vy = -vy * 0.32f
+                                vxBuffy *= 0.72f
+                                tumbleAv *= 0.5f
+                                sp.sy.vel -= 0.18f
+                                sp.sx.vel += 0.18f
+                                if (!tumbleBumped) {
+                                    tumbleBumped = true
+                                    pop("💫", 2, 40f)
+                                }
+                            } else {
+                                vy = 0f
+                                tumblePhase = TumblePhase.REST
+                                tumbleT = 0f
+                                tumbleAv = 0f
+                                soundBridge?.playBounce(240f)
+                                sp.sy.vel -= 0.14f
+                                sp.sx.vel += 0.14f
+                            }
+                        }
+                    }
+                    TumblePhase.REST -> {
+                        vxBuffy *= exp((-5.5f * dt).toDouble()).toFloat()
+                        val targetSide = tumbleDir * 1.38f
+                        tumbleAng += (targetSide - tumbleAng) * min(1f, dt * 8f)
+                        if (b2.active) {
+                            b2.tumbleAng += (targetSide - b2.tumbleAng) * min(1f, dt * 8f)
+                        }
+                        if (tumbleT >= 0.42f) {
+                            tumblePhase = TumblePhase.RECOVER
+                            tumbleT = 0f
+                            vy = -210f
+                            if (b2.active && b2.y >= -2f) b2.vy = -190f
+                            sp.sy.vel += 0.16f
+                            sp.sx.vel -= 0.14f
+                            soundBridge?.playBeep(280f, 480f, 0.12f, SfxWave.SINE, 0.04f)
+                        }
+                    }
+                    TumblePhase.RECOVER -> {
+                        y += vy * dt
+                        vy += G * dt
+                        if (y >= 0f) {
+                            y = 0f
+                            vy = 0f
+                        }
+                        tumbleAng *= exp((-10f * dt).toDouble()).toFloat()
+                        if (b2.active) {
+                            b2.tumbleAng *= exp((-10f * dt).toDouble()).toFloat()
+                        }
+                        if (tumbleT >= 0.48f && y == 0f) {
+                            tumbleAng = 0f
+                            tumbleAv = 0f
+                            b2.tumbleAng = 0f
+                            b2.tumbleAv = 0f
+                            tumblePhase = TumblePhase.NONE
+                            val resume = prevMode
+                            mode = Mode.IDLE
+                            mt = 0f
+                            uiBridge?.onSleepChanged(false)
+                            uiBridge?.onSay(MSG_TUMBLE_RECOVER, 2200L)
+                            when (resume) {
+                                Mode.DANCE -> act("dance", false)
+                                Mode.WAVE -> act("wave", false)
+                                Mode.SLEEP -> enterSleep(MSG_SLEEP_RESUME)
+                                else -> Unit
+                            }
+                        }
+                    }
+                    TumblePhase.NONE -> {
+                        mode = Mode.IDLE
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updatePoseTargetsForMode(dt: Float, t: Float, nowSec: Double) {
+        when (mode) {
+            Mode.IDLE -> {
+                val b = sin(t * 2.2f)
+                val runSwing = sin(t * 12f) * clamp(abs(vxBuffy) / 180f, 0f, 1f)
+                pt.sy = 1f + 0.02f * b
+                pt.sx = 1f - 0.012f * b
+                pt.rot = sin(t * 0.8f) * 1.1f + if (sensorLive && !ball.active) sensorTiltNorm * 7f else 0f
+                pt.aL = 4f + 3f * sin(t * 1.5f) + runSwing * 26f
+                pt.aR = 4f - 3f * sin(t * 1.5f) - runSwing * 26f
+                pt.cheek = 0.35f
+                pt.tail = b * 2f
+            }
+            Mode.SLEEP -> {
+                val s = sin(t * 1.2f)
+                pt.sy = 1f + 0.032f * s
+                pt.sx = 1f - 0.018f * s
+                pt.rot = 2.8f
+                pt.face = EyeVariant.SLEEP
+                pt.mouth = MouthShape.SLEEP_Z
+                if (nowSec > nz) {
+                    nz = nowSec + 1.5
+                    pop("💤", 1, 28f)
+                }
+            }
+            Mode.CROUCH -> {
+                pt.sx = 1.07f
+                pt.sy = 0.92f
+                pt.aL = -5f
+                pt.aR = -5f
+            }
+            Mode.AIR -> {
+                pt.sy = 1f + min(0.06f, abs(vy) / 9000f)
+                pt.sx = 2f - pt.sy
+                val armDrag = clamp(92f + vy * 0.038f, 68f, 128f)
+                pt.aL = armDrag
+                pt.aR = armDrag
+                pt.spread = 5f
+                pt.mouth = MouthShape.OPEN_O
+            }
+            Mode.DANCE -> {
+                val s = sin(t * 8.5f)
+                pt.rot = s * (if (reducedMotion) 1.5f else 5.5f)
+                pt.sy = 1f + min(0.05f, abs(vy) / 9000f)
+                pt.sx = 2f - pt.sy
+                pt.aL = 58f + 46f * s
+                pt.aR = 58f - 46f * s
+                pt.spread = 4f * abs(s)
+                pt.mouth = MouthShape.OPEN_O
+                pt.cheek = 0.55f
+                if (random.nextFloat() < 0.04f) pop("✨")
+            }
+            Mode.WAVE -> {
+                val w = sin(t * 13f)
+                pt.aR = 112f + 24f * w
+                pt.aL = 16f - 4f * w
+                pt.rot = -4.2f - 2.2f * w
+                pt.sy = 1.015f + 0.015f * w
+                pt.sx = 0.99f - 0.01f * w
+                pt.tail = -w * 6f
+                pt.mouth = MouthShape.OPEN_O
+            }
+            Mode.LISTEN -> {
+                touchActivity(nowSec)
+                if (micLevel > 0.14f) {
+                    sp.sy.vel += micLevel * 0.09f
+                    sp.sx.vel -= micLevel * 0.08f
+                }
+                pt.rot = 4.5f + sin(t * 2.8f) * 2f
+                pt.aL = 26f + micLevel * 24f
+                pt.aR = 26f + micLevel * 24f
+                pt.sy = 1.02f + micLevel * 0.05f
+                pt.sx = 0.98f - micLevel * 0.04f
+                pt.cheek = 0.5f
+                pt.tail = sin(t * 5f) * 5f
+            }
+            Mode.TALK -> {
+                touchActivity(nowSec)
+                val amp = if (muted) {
+                    max(0f, sin(t * 22f) * 0.65f + 0.35f)
+                } else {
+                    externalVoiceAmp
+                }
+                voiceAmp = voiceAmp * 0.4f + amp * 0.6f
+                if (voiceAmp > SYLLABLE_PULSE_THRESH && (nowSec - lastSylPulseSec) > SYLLABLE_PULSE_MIN_GAP_SEC) {
+                    lastSylPulseSec = nowSec
+                    sp.sy.vel += voiceAmp * 0.14f
+                    sp.sx.vel -= voiceAmp * 0.12f
+                    if (y == 0f && voiceAmp > VOCAL_HOP_THRESH && random.nextFloat() < VOCAL_HOP_PROB) {
+                        vy = VOCAL_HOP_VY
+                    }
+                }
+                val w = sin(t * 11f)
+                pt.rot = w * 4.5f * voiceAmp
+                pt.aL = 28f + voiceAmp * 58f + w * 12f
+                pt.aR = 28f + voiceAmp * 58f - w * 12f
+                pt.sy = 1f + voiceAmp * 0.05f
+                pt.sx = 1f - voiceAmp * 0.04f
+                pt.cheek = 0.55f
+                pt.tail = w * 8f
+            }
+            Mode.TUMBLE -> {
+                when (tumblePhase) {
+                    TumblePhase.DELAY -> {
+                        val wob = sin(tumbleT * 28f) * 3f
+                        pt.rot = tumbleDir * 8f + wob
+                        pt.sx = 1.05f
+                        pt.sy = 0.95f
+                        pt.aL = 75f
+                        pt.aR = 75f
+                        pt.mouth = MouthShape.OPEN_O
+                    }
+                    TumblePhase.FALL -> {
+                        pt.aL = 120f
+                        pt.aR = 120f
+                        pt.mouth = MouthShape.OPEN_O
+                        pt.cheek = 0.55f
+                    }
+                    TumblePhase.REST -> {
+                        pt.aL = 45f
+                        pt.aR = 45f
+                        pt.mouth = MouthShape.OPEN_O
+                        pt.cheek = 0.5f
+                    }
+                    TumblePhase.RECOVER, TumblePhase.NONE -> {
+                        pt.aL = 32f
+                        pt.aR = 32f
+                        pt.mouth = MouthShape.SMILE
+                    }
+                }
+            }
+        }
+    }
+
+    private fun bounceBallOffSurface(nx: Float, ny: Float, restitution: Float, mu: Float): Float {
+        val vn = ball.vx * nx + ball.vy * ny
+        if (vn >= 0f) return 0f
+        val impact = -vn
+        val jn = (1f + restitution) * impact
+        ball.vx += jn * nx
+        ball.vy += jn * ny
+
+        // Tangential Coulomb friction + angular spin coupling for a 2D solid disk (I = 0.5*m*R^2)
+        val tx = -ny
+        val ty = nx
+        val vt = ball.vx * tx + ball.vy * ty
+        val vContact = vt - ball.av * ballRadius
+        val jt = clamp(-vContact / 3.0f, -mu * jn, mu * jn)
+        ball.vx += jt * tx
+        ball.vy += jt * ty
+        ball.av -= (2.0f * jt) / ballRadius
+        return impact
+    }
+
+    private fun resolveBuffyBallCollision(
+        isBuffy2: Boolean,
+        b: Bounds,
+        minBX: Float,
+        maxBX: Float,
+        wallL: Float,
+        wallR: Float,
+        ceilY: Float
+    ) {
+        var buffyX = if (isBuffy2) b2.x else bxBuffy
+        var buffyY = if (isBuffy2) b2.y else y
+        var buffyVx = if (isBuffy2) b2.vx else vxBuffy
+        val buffyVy = if (isBuffy2) b2.vy else vy
+        val cx = BUFFY_CENTER_X + buffyX
+        val cy = BUFFY_CENTER_Y + buffyY
+
+        // Exact rounded-rectangle SDF matching Buffy's 144x148 rx=40 body
+        val qx = clamp(ball.x, cx - BUFFY_CORE_HALF_W, cx + BUFFY_CORE_HALF_W)
+        val qy = clamp(ball.y, cy - BUFFY_CORE_HALF_H, cy + BUFFY_CORE_HALF_H)
+        val dx = ball.x - qx
+        val dy = ball.y - qy
+        val distSq = dx * dx + dy * dy
+        val hitRadius = BUFFY_BODY_CORNER_RADIUS + ballRadius
+        if (distSq >= hitRadius * hitRadius) return
+
+        val dist = sqrt(distSq)
+        var nx: Float
+        var ny: Float
+        if (dist > 0.001f) {
+            nx = dx / dist
+            ny = dy / dist
+        } else {
+            nx = if (ball.x >= cx) 1f else -1f
+            ny = -0.6f
+            val m = hypot(nx, ny)
+            nx /= m
+            ny /= m
+        }
+
+        val pen = hitRadius - dist + 0.5f
+        val rawBallX = ball.x + nx * pen
+        val rawBallY = ball.y + ny * pen
+        ball.x = clamp(rawBallX, wallL, wallR)
+        ball.y = clamp(rawBallY, ceilY, ballFloorY)
+
+        // Anti-pinch: if ball hit a wall/floor boundary, separate Buffy back instead of trapping ball
+        val unresolvedX = rawBallX - ball.x
+        val unresolvedY = rawBallY - ball.y
+        if (abs(unresolvedX) > 0.01f) {
+            buffyX = clamp(buffyX - unresolvedX, minBX, maxBX)
+        }
+        if (abs(unresolvedY) > 0.01f && (buffyY < 0f || unresolvedY > 0f)) {
+            buffyY = clamp(buffyY - unresolvedY, b.buffyCeilY, 0f)
+        }
+
+        // Mass-weighted elastic + tangential spin impulse
+        val ballMass = ballScale * ballScale
+        val totalMass = BUFFY_MASS_RATIO_BASE + ballMass
+        val reducedMassRatio = BUFFY_MASS_RATIO_BASE / totalMass
+        val buffyRecoilRatio = ballMass / totalMass
+
+        val rvx = ball.vx - buffyVx
+        val rvy = ball.vy - buffyVy
+        val vn = rvx * nx + rvy * ny
+        if (vn < 0f) {
+            val jn = (1f + BALL_RESTITUTION_BUFFY) * (-vn) * reducedMassRatio
+            ball.vx += jn * nx
+            ball.vy += jn * ny
+            if (mode != Mode.SLEEP && mode != Mode.TUMBLE) {
+                buffyVx -= (1f + BALL_RESTITUTION_BUFFY) * (-vn) * buffyRecoilRatio * nx
+            }
+
+            // Tangential spin coupling from relative motion along Buffy's surface
+            val tx = -ny
+            val ty = nx
+            val vt = rvx * tx + rvy * ty
+            val vContact = vt - ball.av * ballRadius
+            val jt = clamp(-vContact / 3.0f, -0.25f * jn, 0.25f * jn)
+            ball.vx += jt * tx
+            ball.vy += jt * ty
+            ball.av -= (2.0f * jt) / ballRadius
+            if (mode != Mode.SLEEP && mode != Mode.TUMBLE) {
+                buffyVx -= jt * (ballMass / BUFFY_MASS_RATIO_BASE) * tx
+            }
+        }
+
+        val cd = if (isBuffy2) b2.cd else ball.cd
+        if (mode != Mode.SLEEP && mode != Mode.TUMBLE && cd <= 0f) {
+            if (isBuffy2) b2.cd = 0.22f else ball.cd = 0.22f
+            val isHeader = ny < -0.45f || ball.y < cy - 15f
+            var kickDir = if (ball.x >= cx) 1 else -1
+            if (ball.x < b.left + 72f) kickDir = 1
+            else if (ball.x > b.right - 72f) kickDir = -1
+
+            val runSpd = abs(buffyVx)
+            val hasBoost = if (isBuffy2) b2.boostT > 0f else boost1T > 0f
+            val rawPow = clamp(
+                0.36f + (runSpd / 360f) * 0.72f + (if (hasBoost) 0.33f else 0f) + (abs(vn) / 700f) * 0.22f,
+                0.34f,
+                1.38f
+            )
+            val massImpulseFactor = BUFFY_MASS_RATIO_BASE / (BUFFY_MASS_RATIO_BASE + 0.45f * ballMass)
+            val springs: BuffySprings = if (isBuffy2) sp2 else sp
+
+            if (isHeader) {
+                val jumpPow = clamp(0.45f + abs(buffyVy) / 700f + runSpd / 600f, 0.45f, 1.25f)
+                ball.vy = min(ball.vy, -(280f + jumpPow * 240f) * massImpulseFactor)
+                ball.vx += (kickDir * (85f + jumpPow * 135f) + buffyVx * 0.4f) * massImpulseFactor
+                ball.av = (ball.vx / ballRadius) * (0.9f + jumpPow * 0.35f)
+                ball.sq.vel += jumpPow * 0.36f
+                ball.lastKicker = if (isBuffy2) 2 else 1
+                springs.sy.vel -= 0.12f * jumpPow
+                springs.sx.vel += 0.11f * jumpPow
+                if (isBuffy2) sp2.bow.vel -= kickDir * (6f + jumpPow * 6f)
+                soundBridge?.playKick(jumpPow * 0.85f)
+                if (jumpPow > 0.8f) pop("✨", 2, 40f, if (isBuffy2) buffyX else null)
+            } else {
+                val isSoft = rawPow < 0.58f
+                ball.vx = (kickDir * (145f + rawPow * 275f) + buffyVx * 0.35f) * massImpulseFactor
+                ball.vy = min(
+                    ball.vy,
+                    -(if (isSoft) 210f + rawPow * 170f else 320f + rawPow * 245f) * massImpulseFactor
+                )
+                ball.av = (ball.vx / ballRadius) * (1f + rawPow * 0.45f)
+                ball.sq.vel -= rawPow * 0.42f
+                ball.lastKicker = if (isBuffy2) 2 else 1
+
+                val recoilScale = 0.65f + 0.55f * ballMass
+                buffyVx -= kickDir * (22f + rawPow * 48f) * recoilScale
+                springs.sx.vel += 0.11f * rawPow
+                springs.sy.vel -= 0.1f * rawPow
+                if (isBuffy2) {
+                    sp2.bow.vel -= kickDir * (6f + rawPow * 8f)
+                    b2.kickT = 0.16f + rawPow * 0.1f
+                    b2.kickSide = kickDir
+                    b2.kickPow = rawPow
+                    soundBridge?.playKick(rawPow)
+                    if (rawPow > 0.9f) pop("🎀", 1, 45f, buffyX)
+                } else {
+                    kickT = 0.16f + rawPow * 0.1f
+                    kickSide = kickDir
+                    kickPow = rawPow
+                    soundBridge?.playKick(rawPow)
+                    if (rawPow > 0.95f && random.nextFloat() < 0.55f) {
+                        uiBridge?.onSay(pick(KICK_MESSAGES), 2200L)
+                        pop("✨", 2, 45f)
+                    } else if (!isSoft && random.nextFloat() < 0.3f) {
+                        pop("✨", 1, 36f)
+                    }
+                }
+            }
+        } else if ((mode == Mode.SLEEP || mode == Mode.TUMBLE) && abs(vn) > 60f) {
+            soundBridge?.playBounce(abs(vn))
+            if (isBuffy2) {
+                sp2.sx.vel += 0.08f
+                sp2.sy.vel -= 0.08f
+            } else {
+                sp.sx.vel += 0.08f
+                sp.sy.vel -= 0.08f
+            }
+        }
+
+        if (isBuffy2) {
+            b2.x = buffyX
+            b2.y = buffyY
+            b2.vx = buffyVx
+        } else {
+            bxBuffy = buffyX
+            y = buffyY
+            vxBuffy = buffyVx
+        }
+    }
+
     private fun stepPhysics(dt: Float) {
         val b = bounds
         val minBX = b.left + 74f - 120f
@@ -1015,9 +1395,14 @@ class BuffyEngine(
                 jump(1, 0.88f)
             }
         } else if (mode != Mode.DANCE && mode != Mode.TUMBLE) {
-            vxBuffy += (-bxBuffy * 9f) * dt
+            val tiltEquilibriumX = if (sensorLive && abs(sensorTiltNorm) > 0.18f) {
+                clamp(sensorTiltNorm * 38f, minBX, maxBX)
+            } else {
+                0f
+            }
+            vxBuffy += ((tiltEquilibriumX - bxBuffy) * 9f) * dt
             vxBuffy *= exp((-6.2f * dt).toDouble()).toFloat()
-            if (abs(bxBuffy) < 0.3f && abs(vxBuffy) < 1f) {
+            if (tiltEquilibriumX == 0f && abs(bxBuffy) < 0.3f && abs(vxBuffy) < 1f) {
                 bxBuffy = 0f
                 vxBuffy = 0f
             }
@@ -1058,36 +1443,49 @@ class BuffyEngine(
 
         if (ball.cd > 0f) ball.cd = max(0f, ball.cd - dt)
         if (!ball.drag.active) {
-            if (sensorLive && abs(sensorTiltNorm) > 0.18f) {
-                ball.vx += sensorTiltNorm * 340f * dt
+            // Real 2D gravity projection from sensor tilt + slope rolling force
+            if (sensorLive && abs(sensorTiltNorm) > 0.10f) {
+                ball.vx += sensorGravityX * BALL_G * 0.45f * dt
             }
+            // Magnus aerodynamic curve force in flight: F_m proportional to (omega x v)
             if (ball.y < ballFloorY - 2f) {
-                ball.vy += clamp(ball.av * ball.vx * 0.00022f, -220f, 220f) * dt
-                ball.vx -= clamp(ball.av * ball.vy * 0.00014f, -160f, 160f) * dt
+                ball.vy += clamp(ball.av * ball.vx * 0.00024f, -240f, 240f) * dt
+                ball.vx -= clamp(ball.av * ball.vy * 0.00018f, -180f, 180f) * dt
             }
-            ball.vy += BALL_G * dt
-            ball.vx *= exp((-0.18f * dt).toDouble()).toFloat()
-            ball.vy *= exp((-0.08f * dt).toDouble()).toFloat()
+            ball.vy += BALL_G * sensorGravityY * dt
+            // Quadratic aerodynamic drag + viscous air damping
+            val speed = hypot(ball.vx, ball.vy)
+            val airDrag = exp((-(0.18f + BALL_QUAD_AIR_DRAG * speed) * dt).toDouble()).toFloat()
+            ball.vx *= airDrag
+            ball.vy *= exp((-(0.08f + BALL_QUAD_AIR_DRAG * 0.5f * speed) * dt).toDouble()).toFloat()
             ball.av *= exp((-0.35f * dt).toDouble()).toFloat()
             ball.x += ball.vx * dt
             ball.y += ball.vy * dt
             ball.ang += ball.av * dt
         }
 
-        // Floor
+        // Floor bounce & pure-rolling transition
         if (ball.y >= ballFloorY) {
             ball.y = ballFloorY
             if (ball.vy > 55f) {
-                val imp = ball.vy
+                val imp = bounceBallOffSurface(0f, -1f, BALL_RESTITUTION_FLOOR, BALL_SURFACE_FRICTION)
                 soundBridge?.playBounce(imp)
                 ball.sq.vel += clamp(imp / 900f, 0.06f, 0.55f)
-                ball.vy = -imp * 0.72f
-                ball.vx *= 0.93f
-                ball.av = ball.vx / ballRadius
             } else {
                 ball.vy = 0f
-                ball.vx *= exp((-1.7f * dt).toDouble()).toFloat()
-                ball.av = ball.vx / ballRadius
+                // Exact Coulomb sliding/rolling contact friction coupling translation & spin
+                val slip = ball.vx - ball.av * ballRadius
+                val maxFrictionImpulse = 0.35f * BALL_G * sensorGravityY * dt
+                val jt = clamp(-slip / 3.0f, -maxFrictionImpulse, maxFrictionImpulse)
+                ball.vx += jt
+                ball.av -= (2.0f * jt) / ballRadius
+                val rollDrag = exp((-1.4f * dt).toDouble()).toFloat()
+                ball.vx *= rollDrag
+                ball.av *= rollDrag
+                if (abs(ball.vx) < 1.5f && abs(ball.av) < 0.12f && (!sensorLive || abs(sensorTiltNorm) <= 0.10f)) {
+                    ball.vx = 0f
+                    ball.av = 0f
+                }
             }
         }
 
@@ -1096,11 +1494,9 @@ class BuffyEngine(
         if (ball.y <= ceilY) {
             ball.y = ceilY
             if (ball.vy < 0f) {
-                val imp = abs(ball.vy)
+                val imp = bounceBallOffSurface(0f, 1f, BALL_RESTITUTION_CEIL, 0.22f)
                 soundBridge?.playBounce(imp)
                 ball.sq.vel += clamp(imp / 950f, 0.05f, 0.45f)
-                ball.vy = imp * 0.62f
-                ball.av *= 0.82f
             }
         }
 
@@ -1110,103 +1506,29 @@ class BuffyEngine(
         if (ball.x <= wallL) {
             ball.x = wallL
             if (ball.vx < 0f) {
-                val imp = abs(ball.vx)
+                val imp = bounceBallOffSurface(1f, 0f, BALL_RESTITUTION_WALL, 0.25f)
                 soundBridge?.playBounce(imp)
                 ball.sq.vel -= clamp(imp / 950f, 0.05f, 0.45f)
-                ball.vx = imp * 0.76f
-                ball.av = ball.vx / ballRadius
             }
         } else if (ball.x >= wallR) {
             ball.x = wallR
             if (ball.vx > 0f) {
-                val imp = abs(ball.vx)
+                val imp = bounceBallOffSurface(-1f, 0f, BALL_RESTITUTION_WALL, 0.25f)
                 soundBridge?.playBounce(imp)
                 ball.sq.vel -= clamp(imp / 950f, 0.05f, 0.45f)
-                ball.vx = -imp * 0.76f
-                ball.av = ball.vx / ballRadius
             }
         }
 
-        // Buffy 1 <-> Ball collision
-        val cx = BUFFY_CENTER_X + bxBuffy
-        val cy = BUFFY_CENTER_Y + y
-        val qx = clamp(ball.x, cx - BUFFY_BODY_HALF_W, cx + BUFFY_BODY_HALF_W)
-        val qy = clamp(ball.y, cy - BUFFY_BODY_HALF_H, cy + BUFFY_BODY_HALF_H)
-        val dx = ball.x - qx
-        val dy = ball.y - qy
-        val distSq = dx * dx + dy * dy
-        if (distSq < ballRadius * ballRadius) {
-            val dist = sqrt(distSq)
-            var nx: Float
-            var ny: Float
-            if (dist > 0.001f) {
-                nx = dx / dist
-                ny = dy / dist
-            } else {
-                nx = if (ball.x >= cx) 1f else -1f
-                ny = -0.6f
-                val m = hypot(nx, ny)
-                nx /= m
-                ny /= m
-            }
-            val pen = ballRadius - dist + 0.5f
-            ball.x = clamp(ball.x + nx * pen, wallL, wallR)
-            ball.y = clamp(ball.y + ny * pen, ceilY, ballFloorY)
-
-            val rvx = ball.vx - vxBuffy
-            val rvy = ball.vy - vy
-            val vn = rvx * nx + rvy * ny
-            if (vn < 0f) {
-                val rest = 0.74f
-                ball.vx -= (1f + rest) * vn * nx
-                ball.vy -= (1f + rest) * vn * ny
-            }
-
-            if (mode != Mode.SLEEP && ball.cd <= 0f) {
-                ball.cd = 0.22f
-                val isHeader = ny < -0.45f || ball.y < cy - 15f
-                var kickDir = if (ball.x >= cx) 1 else -1
-                if (ball.x < b.left + 72f) kickDir = 1
-                else if (ball.x > b.right - 72f) kickDir = -1
-                val runSpd = abs(vxBuffy)
-                val rawPow = clamp(
-                    0.36f + (runSpd / 360f) * 0.72f + (if (boost1T > 0f) 0.32f else 0f) + (abs(vn) / 700f) * 0.22f,
-                    0.34f,
-                    1.38f
-                )
-                if (isHeader) {
-                    val jumpPow = clamp(0.45f + abs(vy) / 700f + runSpd / 600f, 0.45f, 1.25f)
-                    ball.vy = min(ball.vy, -(280f + jumpPow * 240f))
-                    ball.vx += kickDir * (85f + jumpPow * 135f) + vxBuffy * 0.4f
-                    ball.av = (ball.vx / ballRadius) * (0.9f + jumpPow * 0.35f)
-                    ball.sq.vel += jumpPow * 0.36f
-                    sp.sy.vel -= 0.12f * jumpPow
-                    sp.sx.vel += 0.11f * jumpPow
-                    soundBridge?.playKick(jumpPow * 0.85f)
-                    if (jumpPow > 0.8f) pop("✨", 2, 40f)
-                } else {
-                    val isSoft = rawPow < 0.58f
-                    ball.vx = kickDir * (145f + rawPow * 275f) + vxBuffy * 0.35f
-                    ball.vy = min(ball.vy, -(if (isSoft) 210f + rawPow * 170f else 320f + rawPow * 245f))
-                    ball.av = (ball.vx / ballRadius) * (1f + rawPow * 0.45f)
-                    ball.sq.vel -= rawPow * 0.42f
-                    ball.lastKicker = 1
-                    vxBuffy -= kickDir * (22f + rawPow * 48f)
-                    sp.sx.vel += 0.11f * rawPow
-                    sp.sy.vel -= 0.1f * rawPow
-                    kickT = 0.16f + rawPow * 0.1f
-                    kickSide = kickDir
-                    kickPow = rawPow
-                    soundBridge?.playKick(rawPow)
-                    if (rawPow > 0.95f && random.nextFloat() < 0.55f) {
-                        uiBridge?.onSay(pick(KICK_MESSAGES), 2200L)
-                        pop("✨", 2, 45f)
-                    } else if (!isSoft && random.nextFloat() < 0.3f) {
-                        pop("✨", 1, 36f)
-                    }
-                }
-            }
-        }
+        // Buffy 1 <-> Ball rounded-box collision
+        resolveBuffyBallCollision(
+            isBuffy2 = false,
+            b = b,
+            minBX = minBX,
+            maxBX = maxBX,
+            wallL = wallL,
+            wallR = wallR,
+            ceilY = ceilY
+        )
 
         // Buffy 2 (Dual mode)
         if (!b2.active) return
@@ -1270,119 +1592,102 @@ class BuffyEngine(
             b2.vx = -abs(b2.vx) * 0.4f
         }
 
-        // Buffy 1 <-> Buffy 2 elastic collision
-        val sepX = (120f + b2.x) - (120f + bxBuffy)
-        val sepY = (134f + b2.y) - (134f + y)
-        val minSepX = min(118f, max(84f, (maxBX - minBX) * 0.42f))
+        // Buffy 1 <-> Buffy 2 true 2D elastic collision (horizontal + vertical)
+        val sepX = b2.x - bxBuffy
+        val sepY = b2.y - y
+        val minSepX = min(118f, max(64f, (maxBX - minBX) * 0.45f))
         if (abs(sepX) < minSepX && abs(sepY) < BUFFY_MIN_SEP_Y) {
-            val dir = if (sepX >= 0f) 1f else -1f
-            val overlap = minSepX - abs(sepX)
-            bxBuffy -= dir * (overlap * 0.5f + 0.4f)
-            b2.x += dir * (overlap * 0.5f + 0.4f)
-            bxBuffy = clamp(bxBuffy, minBX, maxBX)
-            b2.x = clamp(b2.x, minBX, maxBX)
+            val overlapX = minSepX - abs(sepX)
+            val overlapY = BUFFY_MIN_SEP_Y - abs(sepY)
+            if (overlapX <= overlapY) {
+                val dir = if (sepX >= 0f) 1f else -1f
+                val rawBx = bxBuffy - dir * (overlapX * 0.5f + 0.4f)
+                val rawB2x = b2.x + dir * (overlapX * 0.5f + 0.4f)
+                bxBuffy = clamp(rawBx, minBX, maxBX)
+                b2.x = clamp(rawB2x, minBX, maxBX)
+                // If either Buffy hit a wall boundary, push the other Buffy away by residual overlap
+                val res1 = rawBx - bxBuffy
+                val res2 = rawB2x - b2.x
+                if (abs(res1) > 0.01f) {
+                    b2.x = clamp(b2.x - res1, minBX, maxBX)
+                }
+                if (abs(res2) > 0.01f) {
+                    bxBuffy = clamp(bxBuffy - res2, minBX, maxBX)
+                }
 
-            val relVx = (b2.vx - vxBuffy) * dir
-            if (relVx < 0f) {
-                val e = 0.75f
-                val imp = -(1f + e) * relVx * 0.5f
-                vxBuffy -= imp * dir
-                b2.vx += imp * dir
-                if (bumpCd <= 0f) {
-                    bumpCd = 0.45f
-                    val hitMag = abs(relVx)
-                    sp.sx.vel -= 0.18f
-                    sp.sy.vel += 0.18f
-                    sp2.sx.vel -= 0.18f
-                    sp2.sy.vel += 0.18f
-                    sp2.bow.vel += dir * 12f
-                    soundBridge?.playBounce(max(260f, hitMag * 1.8f))
-                    pop("💥", 1, 36f)
-                    boost1T = 0.75f
-                    b2.boostT = 0.85f
-                    if (hitMag > 160f && b2.y == 0f) b2.vy = -220f
-                    if (random.nextFloat() < 0.4f) {
-                        uiBridge?.onSay(MSG_DUAL_BUMP, 2000L)
+                val relVx = (b2.vx - vxBuffy) * dir
+                if (relVx < 0f) {
+                    val e = 0.75f
+                    val imp = -(1f + e) * relVx * 0.5f
+                    vxBuffy -= imp * dir
+                    b2.vx += imp * dir
+                    if (bumpCd <= 0f) {
+                        bumpCd = 0.45f
+                        val hitMag = abs(relVx)
+                        sp.sx.vel -= 0.18f
+                        sp.sy.vel += 0.18f
+                        sp2.sx.vel -= 0.18f
+                        sp2.sy.vel += 0.18f
+                        sp2.bow.vel += dir * 12f
+                        soundBridge?.playBounce(max(260f, hitMag * 1.8f))
+                        pop("💥", 1, 36f)
+                        boost1T = 0.75f
+                        b2.boostT = 0.85f
+                        if (hitMag > 160f && b2.y == 0f) b2.vy = -220f
+                        if (random.nextFloat() < 0.4f) {
+                            uiBridge?.onSay(MSG_DUAL_BUMP, 2000L)
+                        }
+                    }
+                }
+            } else {
+                // Vertical bounce (jumping onto the other Buffy's head)
+                val slideDir = if (sepX >= 0f) 1f else -1f
+                val b1OnTop = y < b2.y
+                if (b1OnTop) {
+                    y = clamp(b2.y - BUFFY_MIN_SEP_Y, b.buffyCeilY, 0f)
+                } else {
+                    b2.y = clamp(y - BUFFY_MIN_SEP_Y, b.buffyCeilY, 0f)
+                }
+                val vDir = if (b1OnTop) 1f else -1f
+                val relVy = (b2.vy - vy) * vDir
+                if (relVy < 0f) {
+                    val e = 0.70f
+                    val imp = -(1f + e) * relVy * 0.5f
+                    if (b1OnTop && b2.y >= -0.5f) {
+                        vy = min(vy, -abs(relVy) * e - 120f)
+                        vxBuffy -= slideDir * 90f
+                        b2.vx += slideDir * 60f
+                    } else if (!b1OnTop && y >= -0.5f) {
+                        b2.vy = min(b2.vy, -abs(relVy) * e - 120f)
+                        b2.vx += slideDir * 90f
+                        vxBuffy -= slideDir * 60f
+                    } else {
+                        vy -= imp * vDir
+                        b2.vy += imp * vDir
+                    }
+                    if (bumpCd <= 0f) {
+                        bumpCd = 0.45f
+                        sp.sy.vel -= 0.16f
+                        sp.sx.vel += 0.16f
+                        sp2.sy.vel -= 0.16f
+                        sp2.sx.vel += 0.16f
+                        soundBridge?.playBounce(max(240f, abs(relVy)))
+                        pop("💥", 1, 36f)
                     }
                 }
             }
         }
 
-        // Buffy 2 <-> Ball collision
-        val c2x = BUFFY_CENTER_X + b2.x
-        val c2y = BUFFY_CENTER_Y + b2.y
-        val q2x = clamp(ball.x, c2x - BUFFY_BODY_HALF_W, c2x + BUFFY_BODY_HALF_W)
-        val q2y = clamp(ball.y, c2y - BUFFY_BODY_HALF_H, c2y + BUFFY_BODY_HALF_H)
-        val d2x = ball.x - q2x
-        val d2y = ball.y - q2y
-        val d2Sq = d2x * d2x + d2y * d2y
-        if (d2Sq < ballRadius * ballRadius) {
-            val dist2 = sqrt(d2Sq)
-            var n2x: Float
-            var n2y: Float
-            if (dist2 > 0.001f) {
-                n2x = d2x / dist2
-                n2y = d2y / dist2
-            } else {
-                n2x = if (ball.x >= c2x) 1f else -1f
-                n2y = -0.6f
-                val m2 = hypot(n2x, n2y)
-                n2x /= m2
-                n2y /= m2
-            }
-            val pen2 = ballRadius - dist2 + 0.5f
-            ball.x = clamp(ball.x + n2x * pen2, wallL, wallR)
-            ball.y = clamp(ball.y + n2y * pen2, ceilY, ballFloorY)
-
-            val rv2x = ball.vx - b2.vx
-            val rv2y = ball.vy - b2.vy
-            val vn2 = rv2x * n2x + rv2y * n2y
-            if (vn2 < 0f) {
-                ball.vx -= 1.74f * vn2 * n2x
-                ball.vy -= 1.74f * vn2 * n2y
-            }
-            if (mode != Mode.SLEEP && b2.cd <= 0f) {
-                b2.cd = 0.22f
-                val isH2 = n2y < -0.45f || ball.y < c2y - 15f
-                var kDir2 = if (ball.x >= c2x) 1 else -1
-                if (ball.x < b.left + 72f) kDir2 = 1
-                else if (ball.x > b.right - 72f) kDir2 = -1
-                ball.lastKicker = 2
-                val runSpd2 = abs(b2.vx)
-                val rawPow2 = clamp(
-                    0.36f + (runSpd2 / 360f) * 0.72f + (if (b2.boostT > 0f) 0.34f else 0f) + (abs(vn2) / 700f) * 0.22f,
-                    0.34f,
-                    1.38f
-                )
-                if (isH2) {
-                    val jp2 = clamp(0.45f + abs(b2.vy) / 700f + runSpd2 / 600f, 0.45f, 1.25f)
-                    ball.vy = min(ball.vy, -(285f + jp2 * 240f))
-                    ball.vx += kDir2 * (90f + jp2 * 135f) + b2.vx * 0.4f
-                    ball.av = (ball.vx / ballRadius) * (0.9f + jp2 * 0.35f)
-                    ball.sq.vel += jp2 * 0.36f
-                    sp2.sy.vel -= 0.12f * jp2
-                    sp2.sx.vel += 0.11f * jp2
-                    sp2.bow.vel -= kDir2 * (6f + jp2 * 6f)
-                    soundBridge?.playKick(jp2 * 0.85f)
-                    if (jp2 > 0.8f) pop("✨", 2, 40f, b2.x)
-                } else {
-                    val isSoft2 = rawPow2 < 0.58f
-                    ball.vx = kDir2 * (145f + rawPow2 * 275f) + b2.vx * 0.35f
-                    ball.vy = min(ball.vy, -(if (isSoft2) 210f + rawPow2 * 170f else 325f + rawPow2 * 245f))
-                    ball.av = (ball.vx / ballRadius) * (1f + rawPow2 * 0.45f)
-                    ball.sq.vel -= rawPow2 * 0.42f
-                    b2.vx -= kDir2 * (22f + rawPow2 * 48f)
-                    sp2.sx.vel += 0.11f * rawPow2
-                    sp2.sy.vel -= 0.1f * rawPow2
-                    sp2.bow.vel -= kDir2 * (6f + rawPow2 * 8f)
-                    b2.kickT = 0.16f + rawPow2 * 0.1f
-                    b2.kickSide = kDir2
-                    b2.kickPow = rawPow2
-                    soundBridge?.playKick(rawPow2)
-                    if (rawPow2 > 0.9f) pop("🎀", 1, 45f, b2.x)
-                }
-            }
-        }
+        // Buffy 2 <-> Ball rounded-box collision
+        resolveBuffyBallCollision(
+            isBuffy2 = true,
+            b = b,
+            minBX = minBX,
+            maxBX = maxBX,
+            wallL = wallL,
+            wallR = wallR,
+            ceilY = ceilY
+        )
     }
 
     private fun applyPose(dt: Float, nowSec: Double, t: Float, dragHoldNowMs: Double) {
@@ -1472,6 +1777,7 @@ class BuffyEngine(
             pose.b2x = b2.x
             pose.b2y = b2.y
             pose.b2RotDeg = rot2v
+            pose.b2TumbleDeg = b2.tumbleAng * RAD_TO_DEG
             pose.b2sx = sx2v
             pose.b2sy = sy2v
             pose.b2ArmLDeg = al2v

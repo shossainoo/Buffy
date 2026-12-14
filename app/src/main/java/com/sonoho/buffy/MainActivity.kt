@@ -1,8 +1,11 @@
 package com.sonoho.buffy
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -10,16 +13,21 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StrictMode
 import android.provider.Settings
+import android.view.Display
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.core.app.ActivityCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.sonoho.buffy.audio.BuffyVoiceImpl
 import com.sonoho.buffy.audio.PermissionRequestEvent
@@ -29,11 +37,15 @@ import com.sonoho.buffy.data.BuffyPreferences
 import com.sonoho.buffy.sensors.BuffySensorController
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
+import com.sonoho.buffy.sim.Mode
+import com.sonoho.buffy.sim.ScreenOrientationMode
 import com.sonoho.buffy.sim.SfxWave
 import com.sonoho.buffy.sim.SimSoundBridge
 import com.sonoho.buffy.sim.SimUiBridge
 import com.sonoho.buffy.ui.BuffyScreen
 import com.sonoho.buffy.ui.theme.BuffyTheme
+import com.sonoho.buffy.ui.theme.ThemeMode
+import com.sonoho.buffy.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -46,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var engine: BuffyEngine
     private lateinit var voice: BuffyVoiceImpl
     private lateinit var sensors: BuffySensorController
+    private var displayManager: DisplayManager? = null
 
     private var bubbleText by mutableStateOf(Constants.MSG_INITIAL)
     private var isAsleep by mutableStateOf(false)
@@ -56,6 +69,8 @@ class MainActivity : ComponentActivity() {
     private var buffyPxState by mutableIntStateOf(Constants.DEFAULT_BUFFY_PX)
     private var ballPctState by mutableIntStateOf(Constants.DEFAULT_BALL_PCT)
     private var voiceModeState by mutableStateOf(VoiceMode.ECHO)
+    private var themeModeState by mutableStateOf(ThemeMode.AUTO)
+    private var isLandscapeState by mutableStateOf(false)
     private var showRationaleDialog by mutableStateOf(false)
     private var showSettingsDialog by mutableStateOf(false)
     private var isActiveForeground by mutableStateOf(true)
@@ -65,6 +80,19 @@ class MainActivity : ComponentActivity() {
     private var orientDebounceRunnable: Runnable? = null
     private var lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT
     private var lastDisplayRotation = Surface.ROTATION_0
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                val rot = currentDisplayRotation()
+                if (rot != lastDisplayRotation) {
+                    handleOrientationOrRotationChange(resources.configuration.orientation, rot)
+                }
+            }
+        }
+    }
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -83,9 +111,11 @@ class MainActivity : ComponentActivity() {
 
         lastConfigOrientation = resources.configuration.orientation
         lastDisplayRotation = currentDisplayRotation()
+        isLandscapeState = isLandscapeFrom(lastConfigOrientation, lastDisplayRotation)
 
         preferences = BuffyPreferences(applicationContext)
         soundFx = SoundFxImpl(applicationContext)
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
         val uiBridge = object : SimUiBridge {
             override fun onSay(text: String, durationMs: Long) {
@@ -142,6 +172,11 @@ class MainActivity : ComponentActivity() {
                             showSettingsDialog = true
                     }
                 }
+            },
+            onMarkPermissionAsked = {
+                lifecycleScope.launch {
+                    preferences.saveAskedMicPermission(true)
+                }
             }
         )
 
@@ -149,16 +184,34 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             engine = engine,
             onSensorStateChanged = { enabled, live ->
-                runOnMain { gyroOn = enabled || live }
+                runOnMain { gyroOn = enabled && (live || sensors.hasAnySensor) }
+            },
+            onPhysicalOrientationChanged = { physOrient ->
+                runOnMain {
+                    // Fallback physical orientation tumble if hardware gyro/accel did not already trigger
+                    val nowSec = System.nanoTime() / 1_000_000_000.0
+                    if (sensors.isEnabled && !engine.sensorLive &&
+                        (nowSec - engine.lastSensorTriggerSec) > Constants.SENSOR_COOLDOWN_SEC
+                    ) {
+                        val toLandscape = physOrient == ScreenOrientationMode.LANDSCAPE
+                        engine.lastSensorTriggerSec = nowSec
+                        engine.triggerOrientationTumble(if (toLandscape) 1 else -1, toLandscape)
+                    }
+                }
             }
         )
         sensors.setDisplayRotation(lastDisplayRotation)
+        sensors.setInitialPhysicalOrientation(
+            if (isLandscapeState) ScreenOrientationMode.LANDSCAPE else ScreenOrientationMode.PORTRAIT
+        )
 
         lifecycleScope.launch {
             val saved = preferences.settingsFlow.first()
             buffyPxState = saved.buffyPx
             ballPctState = saved.ballPct
             voiceModeState = saved.voiceMode
+            themeModeState = saved.themeMode
+            voice.askedPermissionBefore = saved.askedMicPermission
             engine.applySizes(saved.buffyPx, saved.ballPct)
             voice.setVoiceMode(saved.voiceMode)
         }
@@ -166,7 +219,17 @@ class MainActivity : ComponentActivity() {
         say(Constants.MSG_INITIAL, 4000L)
 
         setContent {
-            BuffyTheme {
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = resolveDarkTheme(themeModeState, systemDark)
+            val view = LocalView.current
+            SideEffect {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                val insets = WindowCompat.getInsetsController(window, view)
+                insets.isAppearanceLightStatusBars = !darkTheme
+                insets.isAppearanceLightNavigationBars = !darkTheme
+            }
+
+            BuffyTheme(themeMode = themeModeState, darkTheme = darkTheme) {
                 BuffyScreen(
                     engine = engine,
                     voice = voice,
@@ -179,6 +242,8 @@ class MainActivity : ComponentActivity() {
                     buffyPx = buffyPxState,
                     ballPct = ballPctState,
                     voiceMode = voiceModeState,
+                    themeMode = themeModeState,
+                    isLandscapeConfig = isLandscapeState,
                     showRationaleDialog = showRationaleDialog,
                     showSettingsDialog = showSettingsDialog,
                     isActiveForeground = isActiveForeground,
@@ -204,6 +269,12 @@ class MainActivity : ComponentActivity() {
                         voice.setVoiceMode(mode)
                         lifecycleScope.launch {
                             preferences.saveVoiceMode(mode)
+                        }
+                    },
+                    onThemeModeSelected = { mode ->
+                        themeModeState = mode
+                        lifecycleScope.launch {
+                            preferences.saveThemeMode(mode)
                         }
                     },
                     onToggleMute = {
@@ -246,13 +317,22 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         isActiveForeground = true
         engine.reducedMotion = isReducedMotionEnabled()
-        sensors.setDisplayRotation(currentDisplayRotation())
+        val rot = currentDisplayRotation()
+        lastConfigOrientation = resources.configuration.orientation
+        lastDisplayRotation = rot
+        isLandscapeState = isLandscapeFrom(lastConfigOrientation, rot)
+        sensors.setDisplayRotation(rot)
+        sensors.setInitialPhysicalOrientation(
+            if (isLandscapeState) ScreenOrientationMode.LANDSCAPE else ScreenOrientationMode.PORTRAIT
+        )
         sensors.start()
+        displayManager?.registerDisplayListener(displayListener, mainHandler)
     }
 
     override fun onStop() {
         super.onStop()
         isActiveForeground = false
+        displayManager?.unregisterDisplayListener(displayListener)
         voice.stop()
         sensors.stop()
     }
@@ -266,24 +346,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val newOrientation = newConfig.orientation
-        val newRot = currentDisplayRotation()
+        handleOrientationOrRotationChange(newConfig.orientation, currentDisplayRotation())
+    }
+
+    private fun handleOrientationOrRotationChange(newOrientation: Int, newRot: Int) {
+        isLandscapeState = isLandscapeFrom(newOrientation, newRot)
         sensors.setDisplayRotation(newRot)
 
         orientDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
-            val orientChanged = newOrientation != lastConfigOrientation
-            val landSideChanged = newOrientation == Configuration.ORIENTATION_LANDSCAPE &&
-                newRot != lastDisplayRotation
-            if (orientChanged || landSideChanged) {
-                val toLandscape = newOrientation == Configuration.ORIENTATION_LANDSCAPE
-                val dir = if (toLandscape) {
-                    if (newRot == Surface.ROTATION_90) -1 else 1
-                } else {
-                    if (lastDisplayRotation == Surface.ROTATION_90) 1 else -1
+            val settledOrient = resources.configuration.orientation
+            val settledRot = currentDisplayRotation()
+            isLandscapeState = isLandscapeFrom(settledOrient, settledRot)
+            sensors.setDisplayRotation(settledRot)
+
+            val orientChanged = settledOrient != lastConfigOrientation
+            val rotChanged = settledRot != lastDisplayRotation
+            if (orientChanged || rotChanged) {
+                val toLandscape = isLandscapeFrom(settledOrient, settledRot)
+                val dir = when {
+                    toLandscape && settledRot == Surface.ROTATION_90 -> -1
+                    toLandscape -> 1
+                    lastDisplayRotation == Surface.ROTATION_90 -> 1
+                    else -> -1
                 }
-                lastConfigOrientation = newOrientation
-                lastDisplayRotation = newRot
+                lastConfigOrientation = settledOrient
+                lastDisplayRotation = settledRot
+                sensors.setInitialPhysicalOrientation(
+                    if (toLandscape) ScreenOrientationMode.LANDSCAPE else ScreenOrientationMode.PORTRAIT
+                )
                 val nowSec = System.nanoTime() / 1_000_000_000.0
                 if (!engine.sensorLive || (nowSec - engine.lastSensorTriggerSec) > Constants.SENSOR_COOLDOWN_SEC) {
                     engine.lastSensorTriggerSec = nowSec
@@ -295,12 +386,24 @@ class MainActivity : ComponentActivity() {
         mainHandler.postDelayed(runnable, Constants.ORIENT_DEBOUNCE_MS)
     }
 
+    private fun isLandscapeFrom(configOrientation: Int, displayRotation: Int): Boolean {
+        return when (configOrientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
+        }
+    }
+
     private fun say(text: String, durationMs: Long) {
         bubbleText = text
         bubbleRevertJob?.cancel()
         bubbleRevertJob = lifecycleScope.launch {
             delay(durationMs)
-            bubbleText = engine.getDefaultIdleMessage()
+            bubbleText = if (engine.mode == Mode.LISTEN) {
+                Constants.MSG_LISTENING
+            } else {
+                engine.getDefaultIdleMessage()
+            }
         }
     }
 

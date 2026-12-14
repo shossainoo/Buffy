@@ -42,6 +42,11 @@ enum class SensorOrientationState {
     LAND_LEFT
 }
 
+enum class ScreenOrientationMode {
+    PORTRAIT,
+    LANDSCAPE
+}
+
 enum class SfxWave {
     SINE,
     TRIANGLE
@@ -64,27 +69,37 @@ class Spring(var v: Float, var vel: Float = 0f) {
     }
 }
 
-class Springs1 {
-    val sx = Spring(1f)
-    val sy = Spring(1f)
-    val rot = Spring(0f)
-    val al = Spring(0f)
-    val ar = Spring(0f)
+interface BuffySprings {
+    val sx: Spring
+    val sy: Spring
+    val rot: Spring
+    val al: Spring
+    val ar: Spring
+    val kickL: Spring
+    val kickR: Spring
+}
+
+class Springs1 : BuffySprings {
+    override val sx = Spring(1f)
+    override val sy = Spring(1f)
+    override val rot = Spring(0f)
+    override val al = Spring(0f)
+    override val ar = Spring(0f)
     val spread = Spring(0f)
     val sh = Spring(1f)
-    val kickL = Spring(0f)
-    val kickR = Spring(0f)
+    override val kickL = Spring(0f)
+    override val kickR = Spring(0f)
     val mouth = Spring(0f)
 }
 
-class Springs2 {
-    val sx = Spring(1f)
-    val sy = Spring(1f)
-    val rot = Spring(0f)
-    val al = Spring(0f)
-    val ar = Spring(0f)
-    val kickL = Spring(0f)
-    val kickR = Spring(0f)
+class Springs2 : BuffySprings {
+    override val sx = Spring(1f)
+    override val sy = Spring(1f)
+    override val rot = Spring(0f)
+    override val al = Spring(0f)
+    override val ar = Spring(0f)
+    override val kickL = Spring(0f)
+    override val kickR = Spring(0f)
     val bow = Spring(0f)
 }
 
@@ -182,6 +197,8 @@ class Buffy2State {
     var nb = 2.6
     var blink = false
     var mouth = MouthShape.SMILE
+    var tumbleAng = 0f
+    var tumbleAv = 0f
 }
 
 /**
@@ -228,6 +245,7 @@ class RenderPose {
     var b2x = 0f
     var b2y = 0f
     var b2RotDeg = 0f
+    var b2TumbleDeg = 0f
     var b2sx = 1f
     var b2sy = 1f
     var b2ArmLDeg = 0f

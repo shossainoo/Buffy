@@ -17,6 +17,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.sonoho.buffy.R
 
+enum class ThemeMode {
+    AUTO,
+    LIGHT,
+    DARK
+}
+
 val NotoSansBengali = FontFamily(
     Font(R.font.noto_sans_bengali_regular, FontWeight.Normal),
     Font(R.font.noto_sans_bengali_regular, FontWeight.Medium),
@@ -117,9 +123,25 @@ private val BuffyTypography = Typography(
     )
 )
 
+fun resolveDarkThemeMode(
+    themeMode: ThemeMode,
+    systemDark: Boolean
+): Boolean = when (themeMode) {
+    ThemeMode.AUTO -> systemDark
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
+
+@Composable
+fun resolveDarkTheme(
+    themeMode: ThemeMode,
+    systemDark: Boolean = isSystemInDarkTheme()
+): Boolean = resolveDarkThemeMode(themeMode, systemDark)
+
 @Composable
 fun BuffyTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: ThemeMode = ThemeMode.AUTO,
+    darkTheme: Boolean = resolveDarkTheme(themeMode),
     content: @Composable () -> Unit
 ) {
     val palette = if (darkTheme) DarkBuffyPalette else LightBuffyPalette

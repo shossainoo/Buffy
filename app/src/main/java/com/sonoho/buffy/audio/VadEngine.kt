@@ -13,20 +13,20 @@ sealed interface VadStepResult {
 }
 
 /**
- * Pure Kotlin Voice Activity Detector matching Section 6.3:
- * - Calibrates noise floor from first 300 ms
+ * Pure Kotlin Voice Activity Detector matching Section 6.3, hardened for real hardware mics:
+ * - DC-offset removal in RMS computation
+ * - Lower-half noise floor calibration from first 300 ms (resistant to immediate speech onset)
  * - Speech starts when RMS > max(0.0255, 3 * floor) for >= 80 ms
  * - Keeps 250 ms pre-roll
  * - Ends after 1.05 s below threshold
  * - Hard cap 8 s
- * - Ignores utterances < 250 ms
- * - Listen timeout 5.5 s if no speech started
+ * - Ignores short noise blips < 250 ms and continues listening until timeout
+ * - Listen timeout 5.5 s if no valid speech started
  */
 class VadEngine(
     private val sampleRate: Int = Constants.AUDIO_SAMPLE_RATE,
     private val frameMs: Int = Constants.AUDIO_FRAME_MS
 ) {
-    private val frameSamples = (sampleRate * frameMs) / 1000
     private val noiseFloorFrames = Constants.VAD_NOISE_FLOOR_MS / frameMs // 15
     private val startHoldFrames = Constants.VAD_START_HOLD_MS / frameMs // 4
     private val preRollFrames = (Constants.VAD_PRE_ROLL_MS + frameMs - 1) / frameMs // 13
@@ -38,9 +38,9 @@ class VadEngine(
     private val preRoll = ArrayDeque<ShortArray>(preRollFrames + 2)
     private val pendingStartFrames = ArrayList<ShortArray>(startHoldFrames + 1)
     private val capturedSamples = ArrayList<Short>(hardCapSamples)
+    private val floorSamples = FloatArray(noiseFloorFrames)
 
     private var frameCount = 0
-    private var floorSum = 0f
     private var noiseFloor = 0f
     private var floorReady = false
 
@@ -56,8 +56,8 @@ class VadEngine(
         preRoll.clear()
         pendingStartFrames.clear()
         capturedSamples.clear()
+        floorSamples.fill(0f)
         frameCount = 0
-        floorSum = 0f
         noiseFloor = 0f
         floorReady = false
         speechStarted = false
@@ -76,16 +76,56 @@ class VadEngine(
 
         val rms = computeRms(frame)
         micLevel = updateMicLevel(micLevel, rms)
-        frameCount++
 
         if (!floorReady) {
-            floorSum += rms
-            if (frameCount >= noiseFloorFrames) {
-                noiseFloor = floorSum / frameCount
-                floorReady = true
-            }
-            pushPreRoll(frame)
+            floorSamples[frameCount] = rms
+            frameCount++
             listenElapsedMs += frameMs
+
+            // Early speech onset guard if user starts talking loudly right away
+            if (rms > 0.06f) {
+                pendingStartFrames.add(frame.copyOf())
+                if (pendingStartFrames.size >= startHoldFrames) {
+                    val quietCount = (frameCount - pendingStartFrames.size).coerceAtLeast(0)
+                    noiseFloor = if (quietCount > 0) {
+                        val copy = floorSamples.copyOf(quietCount)
+                        copy.sort()
+                        val take = ((quietCount + 1) / 2).coerceAtLeast(1)
+                        var sum = 0f
+                        for (i in 0 until take) sum += copy[i]
+                        sum / take
+                    } else {
+                        0.01f
+                    }
+                    floorReady = true
+                    beginSpeechFromPending()
+                    return VadStepResult.Listening(micLevel, rms)
+                }
+            } else {
+                for (pending in pendingStartFrames) {
+                    pushPreRoll(pending)
+                }
+                pendingStartFrames.clear()
+                pushPreRoll(frame)
+            }
+
+            if (frameCount >= noiseFloorFrames) {
+                val sorted = floorSamples.copyOf()
+                sorted.sort()
+                val take = ((noiseFloorFrames + 1) / 2).coerceAtLeast(1)
+                var sum = 0f
+                for (i in 0 until take) sum += sorted[i]
+                noiseFloor = sum / take
+                floorReady = true
+                // If loud speech onset just started on the last calibration frame(s), keep pendingStartFrames
+                val threshold = maxOf(Constants.VAD_MIN_RMS, Constants.VAD_FLOOR_MULTIPLIER * noiseFloor)
+                if (rms <= threshold && pendingStartFrames.isNotEmpty()) {
+                    for (pending in pendingStartFrames) {
+                        pushPreRoll(pending)
+                    }
+                    pendingStartFrames.clear()
+                }
+            }
             return VadStepResult.Listening(micLevel, rms)
         }
 
@@ -96,19 +136,7 @@ class VadEngine(
             if (rms > threshold) {
                 pendingStartFrames.add(frame.copyOf())
                 if (pendingStartFrames.size >= startHoldFrames) {
-                    speechStarted = true
-                    triggerCount++
-                    // Pre-roll frames before the start hold frames
-                    for (pre in preRoll) {
-                        appendCaptured(pre)
-                    }
-                    preRoll.clear()
-                    for (pending in pendingStartFrames) {
-                        appendCaptured(pending)
-                        activeSpeechSamples += pending.size
-                    }
-                    pendingStartFrames.clear()
-                    silenceElapsedMs = 0
+                    beginSpeechFromPending()
                     if (capturedSamples.size >= hardCapSamples) {
                         return finishCapture()
                     }
@@ -134,12 +162,42 @@ class VadEngine(
             activeSpeechSamples += frame.size
         } else {
             silenceElapsedMs += frameMs
+            listenElapsedMs += frameMs
         }
 
         if (capturedSamples.size >= hardCapSamples || silenceElapsedMs >= silenceEndMs) {
+            // If only a tiny transient (< 250ms) triggered and listening time remains, recover and keep listening
+            if (capturedSamples.size < hardCapSamples &&
+                activeSpeechSamples < minUtteranceSamples &&
+                listenElapsedMs < listenTimeoutMs
+            ) {
+                speechStarted = false
+                capturedSamples.clear()
+                pendingStartFrames.clear()
+                activeSpeechSamples = 0
+                silenceElapsedMs = 0
+                pushPreRoll(frame)
+                return VadStepResult.Listening(micLevel, rms)
+            }
             return finishCapture()
         }
         return VadStepResult.Listening(micLevel, rms)
+    }
+
+    private fun beginSpeechFromPending() {
+        speechStarted = true
+        triggerCount++
+        // Exclude pendingStartFrames already pushed to preRoll during calibration if needed
+        for (pre in preRoll) {
+            appendCaptured(pre)
+        }
+        preRoll.clear()
+        for (pending in pendingStartFrames) {
+            appendCaptured(pending)
+            activeSpeechSamples += pending.size
+        }
+        pendingStartFrames.clear()
+        silenceElapsedMs = 0
     }
 
     /**
@@ -189,12 +247,20 @@ class VadEngine(
     }
 
     companion object {
+        /**
+         * Computes DC-removed RMS of a PCM16 frame in [0, 1].
+         */
         fun computeRms(frame: ShortArray): Float {
             if (frame.isEmpty()) return 0f
+            var sum = 0.0
+            for (s in frame) {
+                sum += s / 32768.0
+            }
+            val mean = sum / frame.size
             var sumSq = 0.0
             for (s in frame) {
-                val n = s / 32768.0
-                sumSq += n * n
+                val d = (s / 32768.0) - mean
+                sumSq += d * d
             }
             return sqrt(sumSq / frame.size).toFloat()
         }

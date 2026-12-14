@@ -24,7 +24,7 @@
         android:theme="@style/Theme.Buffy">
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
             android:screenOrientation="fullUser"
             tools:ignore="DiscouragedApi">

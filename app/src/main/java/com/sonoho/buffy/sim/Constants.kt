@@ -19,7 +19,19 @@ object Constants {
     const val BUFFY_CENTER_Y = 134f
     const val BUFFY_BODY_HALF_W = 68f
     const val BUFFY_BODY_HALF_H = 74f
+    const val BUFFY_BODY_HALF_W_EXACT = 72f
+    const val BUFFY_BODY_CORNER_RADIUS = 40f
+    const val BUFFY_CORE_HALF_W = BUFFY_BODY_HALF_W_EXACT - BUFFY_BODY_CORNER_RADIUS // 32f
+    const val BUFFY_CORE_HALF_H = BUFFY_BODY_HALF_H - BUFFY_BODY_CORNER_RADIUS // 34f
     const val BUFFY_MIN_SEP_Y = 128f
+    const val PHYSICS_SUBSTEPS = 3
+    const val BALL_RESTITUTION_FLOOR = 0.72f
+    const val BALL_RESTITUTION_CEIL = 0.62f
+    const val BALL_RESTITUTION_WALL = 0.76f
+    const val BALL_RESTITUTION_BUFFY = 0.74f
+    const val BALL_SURFACE_FRICTION = 0.28f
+    const val BALL_QUAD_AIR_DRAG = 0.00045f
+    const val BUFFY_MASS_RATIO_BASE = 4.5f
 
     // Sizes & Storage
     const val STORAGE_KEY_SIZES = "buffy_sz_v2"
@@ -145,11 +157,13 @@ object Constants {
     const val MSG_TUMBLE_RECOVER = "উফ! ঠিক আছি 😄"
     const val MSG_GYRO_LIVE = "জাইরোস্কোপ চালু! ফোন কাত করে দেখো 📱"
     const val MSG_GYRO_ENABLED = "সেন্সর চালু করা হয়েছে! ফোন কাত করে দেখো 📱"
+    const val MSG_GYRO_OFF = "জাইরোস্কোপ বন্ধ। Gyro off. 📴"
     const val MSG_GYRO_DENIED = "সেন্সর অনুমতি পাওয়া যায়নি।"
     const val MSG_LISTENING = "শুনছি… কিছু বলো! 🎙️"
     const val MSG_ECHO_SPEAKING = "শুনলাম! এবার আমি বলি 🤖"
     const val MSG_MIC_DENIED = "মাইক অনুমতি ছাড়া শুনতে পারবো না 🎙️"
     const val MSG_VOLUME_ZERO = "ভলিউম বাড়াও 🔊"
+    const val MSG_AUDIO_ZERO_INPUT = "মাইক্রোফোন থেকে কোনো শব্দ আসছে না 🎙️"
 
     // Verbatim SVG Path Strings from Buffy.html
     const val PATH_TAIL = "M188 94 q15 4 9 16"

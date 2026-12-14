@@ -141,4 +141,73 @@ class VadEngineTest {
         }
         assertTrue("Peak envelope should open mouth significantly (${openings.last()})", openings.last() > 0.7f)
     }
+
+    @Test
+    fun `dc biased mic silence never triggers false speech`() {
+        val vad = VadEngine()
+        // Simulate hardware mic with steady +0.05 DC offset (1638 PCM)
+        val dcSilence = ShortArray(frameSamples) { 1638 }
+        repeat(250) {
+            val res = vad.processFrame(dcSilence)
+            assertTrue("DC-biased silence must stay Listening, got $res", res is VadStepResult.Listening)
+        }
+    }
+
+    @Test
+    fun `immediate loud speech during calibration still triggers utterance`() {
+        val vad = VadEngine()
+        var captured: ShortArray? = null
+        // Only 2 quiet frames, then immediate loud speech (50 frames = 1.0s), then 1.2s silence
+        repeat(2) { vad.processFrame(silenceFrame()) }
+        repeat(50) { idx ->
+            val res = vad.processFrame(toneFrame(280f, 0.5f, idx))
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        val pcm = captured
+        assertTrue("Expected immediate speech to be captured cleanly", pcm != null && pcm.size >= 40 * frameSamples)
+    }
+
+    @Test
+    fun `short blip under 250ms recovers and captures subsequent real speech`() {
+        val vad = VadEngine()
+        var captured: ShortArray? = null
+        // 300ms floor
+        repeat(15) { vad.processFrame(silenceFrame()) }
+        // 100ms short desk tap (< 250ms)
+        repeat(5) { idx -> vad.processFrame(toneFrame(400f, 0.4f, idx)) }
+        // 1.1s silence (blip ends and recovers instead of aborting session)
+        repeat(55) {
+            val res = vad.processFrame(silenceFrame())
+            assertTrue("Short blip should recover to Listening, got $res", res is VadStepResult.Listening)
+        }
+        // Real 1s speech
+        repeat(50) { idx -> vad.processFrame(toneFrame(300f, 0.45f, idx)) }
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        assertTrue("Expected subsequent real utterance to trigger", captured != null)
+    }
+
+    @Test
+    fun `speech crossing the 300ms calibration boundary triggers cleanly`() {
+        val vad = VadEngine()
+        var captured: ShortArray? = null
+        // 13 quiet frames (260ms)
+        repeat(13) { vad.processFrame(silenceFrame()) }
+        // Speech starts on frame 14 & 15 (crossing 300ms boundary) and continues 1s
+        repeat(52) { idx ->
+            val res = vad.processFrame(toneFrame(280f, 0.45f, idx))
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        assertTrue("Speech crossing calibration boundary must trigger", captured != null && captured.size >= 50 * frameSamples)
+    }
 }

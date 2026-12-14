@@ -5,52 +5,101 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.view.OrientationEventListener
 import android.view.Surface
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
+import com.sonoho.buffy.sim.ScreenOrientationMode
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
- * Wraps SensorManager for tilt-based tumble & football roll physics,
- * matching Buffy.html's gamma orientation + accelerometer atan2 fallback.
+ * Wraps SensorManager + OrientationEventListener for:
+ * 1. Gimbal-lock-free 3D gravity projection from rotation matrix into screen coordinates
+ * 2. Display-rotation-compensated accelerometer fallback
+ * 3. Linear acceleration shake/jolt impulses for real 2D physics
+ * 4. Automatic physical Portrait / Landscape detection with hysteresis
  */
 class BuffySensorController(
     context: Context,
     private val engine: BuffyEngine,
-    private val onSensorStateChanged: (enabled: Boolean, live: Boolean) -> Unit
+    private val onSensorStateChanged: (enabled: Boolean, live: Boolean) -> Unit,
+    private val onPhysicalOrientationChanged: (ScreenOrientationMode) -> Unit = {}
 ) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val appContext = context.applicationContext
+    private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val rotSensor: Sensor? =
         sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
     private val accelSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val linearAccelSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
 
+    private var userEnabled = true
     private var registered = false
     private var smoothGamma = 0f
     private var smoothGx = 0f
-    private var smoothGy = 9.8f
+    private var smoothGy = 9.80665f
+    private var smoothGz = 0f
     private var displayRotation = Surface.ROTATION_0
     private var hasRotationSample = false
+    private var lastDevUpX = 0f
+    private var lastDevUpY = 1f
+    private var physicalOrientation = ScreenOrientationMode.PORTRAIT
 
     private val rotMatrix = FloatArray(9)
-    private val orientAngles = FloatArray(3)
+
+    private val orientationListener = object : OrientationEventListener(appContext) {
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation == ORIENTATION_UNKNOWN) return
+            val next = detectPhysicalOrientation(orientation, physicalOrientation)
+            if (next != physicalOrientation) {
+                physicalOrientation = next
+                onPhysicalOrientationChanged(next)
+            }
+        }
+    }
 
     val hasAnySensor: Boolean
         get() = rotSensor != null || accelSensor != null
 
+    val isEnabled: Boolean
+        get() = userEnabled && hasAnySensor
+
+    fun setInitialPhysicalOrientation(mode: ScreenOrientationMode) {
+        physicalOrientation = mode
+    }
+
     fun setDisplayRotation(rotation: Int) {
-        displayRotation = rotation
+        if (displayRotation != rotation) {
+            displayRotation = rotation
+            // Reset filtered tilt & engine baseline so OS auto-rotation does not bounce back,
+            // without overwriting lastSensorTriggerSec so pending config-change tumble can still fire.
+            smoothGamma = 0f
+            smoothGx = 0f
+            smoothGy = 9.80665f
+            smoothGz = 0f
+            engine.syncSensorStateToNeutral(nowSec(), applyCooldown = false)
+        }
     }
 
     fun start() {
-        if (registered || sensorManager == null || !hasAnySensor) return
+        if (!userEnabled || registered || sensorManager == null || !hasAnySensor) return
         var attached = false
         rotSensor?.let {
             attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
         }
         accelSensor?.let {
             attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
+        }
+        linearAccelSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable()
         }
         registered = attached
         if (registered) {
@@ -59,6 +108,7 @@ class BuffySensorController(
     }
 
     fun stop() {
+        orientationListener.disable()
         if (!registered) return
         sensorManager?.unregisterListener(this)
         registered = false
@@ -72,6 +122,23 @@ class BuffySensorController(
             onSay(Constants.MSG_GYRO_DENIED, 2800L)
             return
         }
+        if (userEnabled && registered) {
+            userEnabled = false
+            stop()
+            engine.resetSensors()
+            hasRotationSample = false
+            smoothGamma = 0f
+            onSensorStateChanged(false, false)
+            onSay(Constants.MSG_GYRO_OFF, 2400L)
+            return
+        }
+
+        userEnabled = true
+        smoothGamma = 0f
+        smoothGx = 0f
+        smoothGy = 9.80665f
+        smoothGz = 0f
+        engine.syncSensorStateToNeutral(nowSec(), applyCooldown = true)
         start()
         onSensorStateChanged(true, engine.sensorLive)
         val msg = if (engine.sensorLive) Constants.MSG_GYRO_LIVE else Constants.MSG_GYRO_ENABLED
@@ -80,36 +147,69 @@ class BuffySensorController(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (!userEnabled) return
+        val now = nowSec()
         when (event.sensor.type) {
             Sensor.TYPE_GAME_ROTATION_VECTOR,
             Sensor.TYPE_ROTATION_VECTOR -> {
-                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-                SensorManager.getOrientation(rotMatrix, orientAngles)
-                // orientAngles[1] = pitch, orientAngles[2] = roll (left/right tilt)
-                val rollDeg = orientAngles[2] * Constants.RAD_TO_DEG
-                val pitchDeg = orientAngles[1] * Constants.RAD_TO_DEG
-                var g = when (displayRotation) {
-                    Surface.ROTATION_90 -> pitchDeg
-                    Surface.ROTATION_270 -> -pitchDeg
-                    Surface.ROTATION_180 -> -rollDeg
-                    else -> rollDeg
+                if (event.values.size < 3) return
+                for (i in 0 until minOf(3, event.values.size)) {
+                    if (event.values[i].isNaN()) return
                 }
-                if (g.isNaN()) return
-                g = BuffyEngine.clamp(g, -90f, 90f)
+                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                // World Up (0,0,1) expressed in device coordinates = 3rd row of rotMatrix
+                val devUpX = rotMatrix[6]
+                val devUpY = rotMatrix[7]
+                val devUpZ = rotMatrix[8]
+                if (devUpX.isNaN() || devUpY.isNaN() || devUpZ.isNaN()) return
+                lastDevUpX = devUpX
+                lastDevUpY = devUpY
+
+                val (scrUpX, scrUpY) = toScreenAxes(devUpX, devUpY, displayRotation)
+                val deg = computeTiltDegFromScreenUp(scrUpX, scrUpY, devUpZ)
                 hasRotationSample = true
                 markLive()
-                smoothGamma += (g - smoothGamma) * 0.22f
-                engine.evaluateSensorState(smoothGamma, null, null, nowSec())
+                smoothGamma += (deg - smoothGamma) * 0.24f
+                engine.evaluateSensorState(smoothGamma, null, null, now)
+            }
+            Sensor.TYPE_LINEAR_ACCELERATION -> {
+                if (event.values.size < 2) return
+                val lx = event.values[0]
+                val ly = event.values[1]
+                if (lx.isNaN() || ly.isNaN()) return
+                markLive()
+                val (scrLx, scrLy) = toScreenAxes(lx, ly, displayRotation)
+                // Screen +X is right, sensor +Y is up -> SVG +Y is down
+                engine.applyLinearAcceleration(-scrLx, scrLy, now)
             }
             Sensor.TYPE_ACCELEROMETER -> {
+                if (event.values.size < 2) return
                 val ax = event.values[0]
                 val ay = event.values[1]
+                if (ax.isNaN() || ay.isNaN()) return
                 if (abs(ax) < 0.01f && abs(ay) < 0.01f) return
                 markLive()
-                smoothGx += (ax - smoothGx) * 0.2f
-                smoothGy += (ay - smoothGy) * 0.2f
-                if (!hasRotationSample || abs(smoothGamma) < 1f) {
-                    engine.evaluateSensorState(null, smoothGx, smoothGy, nowSec())
+
+                val (scrAx, scrAy) = toScreenAxes(ax, ay, displayRotation)
+                val az = if (event.values.size >= 3 && !event.values[2].isNaN()) event.values[2] else 0f
+                smoothGx += (scrAx - smoothGx) * 0.2f
+                smoothGy += (scrAy - smoothGy) * 0.2f
+                smoothGz += (az - smoothGz) * 0.2f
+
+                if (!hasRotationSample) {
+                    val gNorm = max(1f, sqrt(smoothGx * smoothGx + smoothGy * smoothGy + smoothGz * smoothGz))
+                    val deg = computeTiltDegFromScreenUp(smoothGx / gNorm, smoothGy / gNorm, smoothGz / gNorm)
+                    engine.evaluateSensorState(deg, null, null, now)
+                    if (linearAccelSensor == null) {
+                        val linX = scrAx - smoothGx
+                        val linY = scrAy - smoothGy
+                        engine.applyLinearAcceleration(-linX, linY, now)
+                    }
+                } else if (linearAccelSensor == null) {
+                    val (gravX, gravY) = toScreenAxes(lastDevUpX * 9.80665f, lastDevUpY * 9.80665f, displayRotation)
+                    val linX = scrAx - gravX
+                    val linY = scrAy - gravY
+                    engine.applyLinearAcceleration(-linX, linY, now)
                 }
             }
         }
@@ -120,9 +220,44 @@ class BuffySensorController(
     private fun markLive() {
         if (!engine.sensorLive) {
             engine.sensorLive = true
-            onSensorStateChanged(true, true)
+            onSensorStateChanged(userEnabled, true)
         }
     }
 
     private fun nowSec(): Double = System.nanoTime() / 1_000_000_000.0
+
+    companion object {
+        fun toScreenAxes(dx: Float, dy: Float, displayRotation: Int): Pair<Float, Float> = when (displayRotation) {
+            Surface.ROTATION_90 -> -dy to dx
+            Surface.ROTATION_180 -> -dx to -dy
+            Surface.ROTATION_270 -> dy to -dx
+            else -> dx to dy
+        }
+
+        fun computeTiltDegFromScreenUp(
+            scrUpX: Float,
+            scrUpY: Float,
+            scrUpZ: Float = 0f
+        ): Float {
+            val deg = atan2(-scrUpX, max(0.35f, hypot(scrUpY, scrUpZ))) * Constants.RAD_TO_DEG
+            return BuffyEngine.clamp(deg, -90f, 90f)
+        }
+
+        /**
+         * Hysteretic detection of physical device Portrait vs Landscape from OrientationEventListener angle [0..359].
+         */
+        fun detectPhysicalOrientation(
+            angleDeg: Int,
+            current: ScreenOrientationMode
+        ): ScreenOrientationMode {
+            val a = ((angleDeg % 360) + 360) % 360
+            val isPortraitBand = a <= 35 || a >= 325 || a in 145..215
+            val isLandscapeBand = a in 55..125 || a in 235..305
+            return when {
+                isPortraitBand -> ScreenOrientationMode.PORTRAIT
+                isLandscapeBand -> ScreenOrientationMode.LANDSCAPE
+                else -> current
+            }
+        }
+    }
 }

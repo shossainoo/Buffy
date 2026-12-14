@@ -2,6 +2,9 @@ package com.sonoho.buffy.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.SoundPool
 import android.util.Log
 import com.sonoho.buffy.sim.Constants
@@ -117,8 +120,17 @@ class SoundFxImpl(private val context: Context) : SoundFx {
     override fun playBeep(f0: Float, f1: Float, durSec: Float, wave: SfxWave, vol: Float) {
         if (muted || released) return
         val key = BeepKey(f0.roundToInt(), f1.roundToInt(), wave)
-        val id = beepIds[key] ?: beepIds.values.firstOrNull() ?: return
-        playLoaded(id, 1f)
+        val id = beepIds[key]
+        if (id != null && loadedIds.contains(id)) {
+            playLoaded(id, 1f)
+            return
+        }
+        // Fallback when SoundPool is still warming up or an uncached beep is requested
+        scope.launch {
+            if (muted || released) return@launch
+            val pcm = SfxSynth.renderBeepPcm(f0, f1, durSec, wave, vol)
+            playPcmOneShot(pcm, 1f)
+        }
     }
 
     override fun playKick(power: Float) {
@@ -130,9 +142,16 @@ class SoundFxImpl(private val context: Context) : SoundFx {
             p < 1.10f -> 2
             else -> 3
         }
-        val id = kickIds[tier] ?: kickIds.values.firstOrNull() ?: return
         val volScale = (0.75f + (p / 1.5f) * 0.25f).coerceIn(0.6f, 1f)
-        playLoaded(id, volScale)
+        val id = kickIds[tier]
+        if (id != null && loadedIds.contains(id)) {
+            playLoaded(id, volScale)
+            return
+        }
+        scope.launch {
+            if (muted || released) return@launch
+            playPcmOneShot(SfxSynth.renderKickPcm(p), volScale)
+        }
     }
 
     override fun playBounce(speed: Float) {
@@ -142,14 +161,61 @@ class SoundFxImpl(private val context: Context) : SoundFx {
             speed < 720f -> 1
             else -> 2
         }
-        val id = bounceIds[tier] ?: bounceIds.values.firstOrNull() ?: return
         val volScale = (0.55f + (speed / 1200f) * 0.45f).coerceIn(0.45f, 1f)
-        playLoaded(id, volScale)
+        val id = bounceIds[tier]
+        if (id != null && loadedIds.contains(id)) {
+            playLoaded(id, volScale)
+            return
+        }
+        scope.launch {
+            if (muted || released) return@launch
+            playPcmOneShot(SfxSynth.renderBouncePcm(speed), volScale)
+        }
     }
 
     private fun playLoaded(id: Int, gain: Float) {
-        if (!loadedIds.contains(id)) return
-        soundPool.play(id, gain, gain, 1, 0, 1f)
+        if (!loadedIds.contains(id) || released) return
+        runCatching {
+            soundPool.play(id, gain, gain, 1, 0, 1f)
+        }.onFailure { Log.e(TAG, "SoundPool.play failed", it) }
+    }
+
+    private fun playPcmOneShot(pcm: ShortArray, gain: Float) {
+        if (pcm.isEmpty() || muted || released) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null && am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return
+        var track: AudioTrack? = null
+        runCatching {
+            track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(Constants.AUDIO_SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            val t = track
+            if (t.state == AudioTrack.STATE_INITIALIZED) {
+                t.write(pcm, 0, pcm.size)
+                t.setVolume(gain.coerceIn(0f, 1f))
+                t.play()
+                val durMs = ((pcm.size.toFloat() / Constants.AUDIO_SAMPLE_RATE) * 1000f).toLong() + 40L
+                Thread.sleep(durMs)
+            }
+        }.onFailure { Log.e(TAG, "SFX fallback AudioTrack error", it) }
+        runCatching {
+            track?.stop()
+            track?.release()
+        }
     }
 
     override fun release() {

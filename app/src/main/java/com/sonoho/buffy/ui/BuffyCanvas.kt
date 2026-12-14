@@ -68,7 +68,8 @@ class StageMetrics {
 @Composable
 fun BuffyCanvas(
     engine: BuffyEngine,
-    frameTick: Long,
+    frameTickProvider: () -> Long,
+    buffyPx: Int,
     metrics: StageMetrics,
     modifier: Modifier = Modifier
 ) {
@@ -76,7 +77,7 @@ fun BuffyCanvas(
     val paths = remember { BuffySvgPaths() }
     val density = LocalDensity.current
     val marginPx = with(density) { 10.dp.toPx() }
-    val buffyPxTarget = with(density) { engine.curBuffyPx.dp.toPx() }
+    val buffyPxTarget = with(density) { buffyPx.dp.toPx() }
     val bottomClearPx = with(density) { 4.dp.toPx() }
 
     val faceStroke55 = remember { Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
@@ -111,6 +112,22 @@ fun BuffyCanvas(
             radius = 26.6f
         )
     }
+    val buffyShadowBrush = remember {
+        Brush.radialGradient(
+            0f to Color.Black.copy(alpha = 0.26f),
+            1f to Color.Transparent,
+            center = Offset.Zero,
+            radius = 64f
+        )
+    }
+    val ballShadowBrush = remember {
+        Brush.radialGradient(
+            0f to Color.Black.copy(alpha = 0.26f),
+            1f to Color.Transparent,
+            center = Offset.Zero,
+            radius = 22f
+        )
+    }
     val particlePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -119,8 +136,8 @@ fun BuffyCanvas(
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        // Observe frameTick to redraw at 60fps without composing children
-        val unusedTick = frameTick
+        // Observe frameTick inside DrawScope to redraw at 60fps without recomposing Compose trees
+        val unusedTick = frameTickProvider()
         if (unusedTick < 0L) return@Canvas
 
         val newBounds = metrics.update(size.width, size.height - bottomClearPx, buffyPxTarget, marginPx)
@@ -133,6 +150,7 @@ fun BuffyCanvas(
         }) {
             // Floor shadows
             drawEllipticalShadow(
+                brush = buffyShadowBrush,
                 cx = Constants.BUFFY_CENTER_X + pose.bx,
                 cy = Constants.FLOOR_Y,
                 rx = 64f,
@@ -142,6 +160,7 @@ fun BuffyCanvas(
             )
             if (pose.b2Active) {
                 drawEllipticalShadow(
+                    brush = buffyShadowBrush,
                     cx = Constants.BUFFY_CENTER_X + pose.b2x,
                     cy = Constants.FLOOR_Y,
                     rx = 64f,
@@ -152,6 +171,7 @@ fun BuffyCanvas(
             }
             if (pose.ballActive) {
                 drawEllipticalShadow(
+                    brush = ballShadowBrush,
                     cx = pose.ballX,
                     cy = Constants.FLOOR_Y,
                     rx = 22f,
@@ -217,7 +237,7 @@ fun BuffyCanvas(
             val ease = 1f - (1f - progress) * (1f - progress)
             val alpha = (1f - progress).coerceIn(0f, 1f)
             val scaleFactor = 0.65f + (1.15f - 0.65f) * ease
-            val px = metrics.wrapLeftPx + slot.xSvg * metrics.scale + slot.dxPx * ease * (metrics.wrapSizePx / 60f).coerceAtLeast(1f)
+            val px = metrics.wrapLeftPx + slot.xSvg * metrics.scale + slot.dxPx * ease * density.density
             val py = metrics.wrapTopPx + slot.yPct * metrics.wrapSizePx - riseMaxPx * ease
             particlePaint.textSize = particleSizePx * scaleFactor
             particlePaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
@@ -229,6 +249,7 @@ fun BuffyCanvas(
 }
 
 private fun DrawScope.drawEllipticalShadow(
+    brush: Brush,
     cx: Float,
     cy: Float,
     rx: Float,
@@ -236,17 +257,11 @@ private fun DrawScope.drawEllipticalShadow(
     scaleX: Float,
     opacity: Float
 ) {
-    val brush = Brush.radialGradient(
-        0f to Color.Black.copy(alpha = 0.26f * opacity),
-        1f to Color.Transparent,
-        center = Offset.Zero,
-        radius = rx
-    )
     withTransform({
         translate(cx, cy)
         scale(scaleX, ry / rx, pivot = Offset.Zero)
     }) {
-        drawCircle(brush = brush, radius = rx, center = Offset.Zero)
+        drawCircle(brush = brush, radius = rx, center = Offset.Zero, alpha = opacity.coerceIn(0f, 1f))
     }
 }
 
@@ -375,6 +390,7 @@ private fun DrawScope.drawBuffy2(
     withTransform({
         translate(pose.b2x, pose.b2y)
         rotate(pose.b2RotDeg, pivot = Offset(120f, 222f))
+        rotate(pose.b2TumbleDeg, pivot = Offset(120f, 140f))
         scale(pose.b2sx, pose.b2sy, pivot = Offset(120f, 222f))
     }) {
         withTransform({ rotate(pose.b2TailDeg, pivot = Offset(188f, 94f)) }) {

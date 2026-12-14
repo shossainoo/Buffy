@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="UnusedResources">
     <string name="app_name">Buffy</string>
     <string name="brand_name">Buffy</string>
 
@@ -15,6 +16,10 @@
     <string name="settings_voice_mode">ভয়েস মোড</string>
     <string name="voice_mode_echo">Echo</string>
     <string name="voice_mode_speech">Speech</string>
+    <string name="settings_theme">থিম</string>
+    <string name="theme_auto">Auto</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
 
     <!-- Bottom dock buttons -->
     <string name="btn_jump">লাফ</string>
@@ -37,7 +42,7 @@
     <string name="msg_wake">ভালো ঘুম হলো! 😄</string>
     <string name="msg_jump">বুইং! 🦘</string>
     <string name="msg_dance">চলো নাচি! 🎵</string>
-    <string name="msg_wave">হাই হাই! 👋</string>
+    <string name="msg_wave" tools:ignore="Typos">হাই হাই! 👋</string>
     <string name="msg_football_start">চলো ফুটবল খেলি! ⚽</string>
     <string name="msg_football_idle">ফুটবল খেলছি! ⚽</string>
     <string name="msg_football_end">খেলা শেষ! দারুণ হলো 😄</string>
@@ -53,6 +58,7 @@
     <string name="msg_tumble_recover">উফ! ঠিক আছি 😄</string>
     <string name="msg_gyro_live">জাইরোস্কোপ চালু! ফোন কাত করে দেখো 📱</string>
     <string name="msg_gyro_enabled">সেন্সর চালু করা হয়েছে! ফোন কাত করে দেখো 📱</string>
+    <string name="msg_gyro_off">জাইরোস্কোপ বন্ধ। Gyro off. 📴</string>
     <string name="msg_gyro_denied">সেন্সর অনুমতি পাওয়া যায়নি।</string>
 
     <!-- Voice & Permissions -->
@@ -64,6 +70,7 @@
     <string name="msg_mic_read_error">মাইক্রোফোন থেকে অডিও পড়া যায়নি 🎙️</string>
     <string name="msg_audio_focus_denied">অডিও ফোকাস পাওয়া যায়নি 🔇</string>
     <string name="msg_playback_error">অডিও চালানো যায়নি 🤖</string>
+    <string name="msg_audio_zero_input">মাইক্রোফোন থেকে কোনো শব্দ আসছে না 🎙️</string>
     <string name="msg_self_test_running">অডিও সেল্ফ-টেস্ট চলছে 🤖</string>
 
     <string name="perm_mic_rationale_title">মাইক্রোফোন অনুমতি প্রয়োজন</string>

@@ -1,5 +1,6 @@
 package com.sonoho.buffy.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,24 +26,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,6 +60,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -64,6 +72,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,11 +90,13 @@ import com.sonoho.buffy.audio.VoiceState
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
 import com.sonoho.buffy.ui.theme.LocalBuffyPalette
+import com.sonoho.buffy.ui.theme.ThemeMode
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BuffyScreen(
     engine: BuffyEngine,
@@ -98,12 +110,15 @@ fun BuffyScreen(
     buffyPx: Int,
     ballPct: Int,
     voiceMode: VoiceMode,
+    themeMode: ThemeMode,
+    isLandscapeConfig: Boolean,
     showRationaleDialog: Boolean,
     showSettingsDialog: Boolean,
     isActiveForeground: Boolean,
     onSizesChanged: (buffyPx: Int, ballPct: Int) -> Unit,
     onResetSizes: () -> Unit,
     onVoiceModeSelected: (VoiceMode) -> Unit,
+    onThemeModeSelected: (ThemeMode) -> Unit,
     onToggleMute: () -> Unit,
     onGyroClick: () -> Unit,
     onDismissRationale: () -> Unit,
@@ -114,8 +129,12 @@ fun BuffyScreen(
     val palette = LocalBuffyPalette.current
     val voiceState by voice.state.collectAsState()
     var settingsOpen by remember { mutableStateOf(false) }
-    var frameTick by remember { mutableLongStateOf(0L) }
+    val frameTickState = remember { mutableLongStateOf(0L) }
     val metrics = remember { StageMetrics() }
+
+    BackHandler(enabled = settingsOpen) {
+        settingsOpen = false
+    }
 
     // Single 60fps game loop driven by Choreographer (withFrameNanos) while foregrounded
     LaunchedEffect(isActiveForeground) {
@@ -128,7 +147,7 @@ fun BuffyScreen(
                 lastNs = nowNs
                 val nowSec = nowNs / 1_000_000_000.0
                 engine.step(dt, nowSec, nowNs / 1_000_000.0)
-                frameTick++
+                frameTickState.longValue++
             }
         }
     }
@@ -138,24 +157,31 @@ fun BuffyScreen(
             .fillMaxSize()
             .background(palette.bg)
             .safeDrawingPadding()
-            .pointerInput(settingsOpen) {
-                if (settingsOpen) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (down.pressed) {
-                            settingsOpen = false
-                        }
-                    }
-                }
-            }
     ) {
         val isCompactWidth = maxWidth <= 380.dp
-        val isCompactLandscape = maxWidth > maxHeight && maxHeight <= 540.dp
-        val maxContentWidth = if (isCompactLandscape) 560.dp else 460.dp
+        val stageMaxHeight = maxHeight
+        val isLandscape = maxWidth > stageMaxHeight || isLandscapeConfig
+        val isCompactLandscape = isLandscape && stageMaxHeight <= 540.dp
+        val maxContentWidth = if (isLandscape) 640.dp else 460.dp
         val stagePadH = if (isCompactWidth) 12.dp else if (isCompactLandscape) 14.dp else 16.dp
         val stagePadTop = if (isCompactWidth) 10.dp else if (isCompactLandscape) 6.dp else 14.dp
         val stagePadBot = if (isCompactWidth) 14.dp else if (isCompactLandscape) 10.dp else 18.dp
         val verticalGap = if (isCompactLandscape) 4.dp else 10.dp
+        val density = LocalDensity.current
+        val marginPx = with(density) { 10.dp.toPx() }
+        val bottomClearPx = with(density) { 4.dp.toPx() }
+        val buffySizePx = with(density) { buffyPx.dp.toPx() }
+
+        LaunchedEffect(buffyPx, metrics.canvasWidthPx, metrics.canvasHeightPx) {
+            if (metrics.canvasWidthPx > 0f && metrics.canvasHeightPx > 0f) {
+                engine.bounds = metrics.update(
+                    metrics.canvasWidthPx,
+                    metrics.canvasHeightPx,
+                    buffySizePx,
+                    marginPx
+                )
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -247,19 +273,29 @@ fun BuffyScreen(
                 }
             }
 
-            // Center Stage: Buffy + Football Canvas + Speech Bubble
+            // Center Stage: Full-width Buffy + Football Canvas + Centered Speech Bubble
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .widthIn(max = maxContentWidth)
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 4.dp else 6.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .onSizeChanged { sz ->
+                            if (sz.width > 0 && sz.height > 0) {
+                                val h = max(1f, sz.height.toFloat() - bottomClearPx)
+                                engine.bounds = metrics.update(
+                                    sz.width.toFloat(),
+                                    h,
+                                    buffySizePx,
+                                    marginPx
+                                )
+                            }
+                        }
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -279,8 +315,12 @@ fun BuffyScreen(
                                     )
                                 }
 
+                                val ballHitRadius = min(
+                                    72f,
+                                    max(46f * max(1f, engine.ballScale), 18f / max(0.2f, metrics.scale))
+                                )
                                 val hitBall = engine.ball.active &&
-                                    hypot(svgX - engine.ball.x, svgY - engine.ball.y) <= 46f * max(1f, engine.ballScale)
+                                    hypot(svgX - engine.ball.x, svgY - engine.ball.y) <= ballHitRadius
 
                                 if (hitBall) {
                                     engine.onBallPointerDown(down.id.value, svgX, svgY, downMs)
@@ -336,7 +376,8 @@ fun BuffyScreen(
                 ) {
                     BuffyCanvas(
                         engine = engine,
-                        frameTick = frameTick,
+                        frameTickProvider = { frameTickState.longValue },
+                        buffyPx = buffyPx,
                         metrics = metrics
                     )
                 }
@@ -424,6 +465,14 @@ fun BuffyScreen(
                     } else {
                         AudioDockButton(
                             voiceState = voiceState,
+                            audioLevelProvider = {
+                                when (voiceState) {
+                                    VoiceState.LISTENING -> voice.micLevel
+                                    VoiceState.SPEAKING -> voice.voiceAmp
+                                    VoiceState.IDLE -> 0f
+                                }
+                            },
+                            frameTickProvider = { frameTickState.longValue },
                             compactWidth = isCompactWidth,
                             compactLandscape = isCompactLandscape,
                             onClick = { voice.onAudioButtonClick() },
@@ -436,8 +485,18 @@ fun BuffyScreen(
             }
         }
 
-        // Settings Popover Overlay (#setPop)
+        // Settings Popover Overlay (#setPop) with outside-tap scrim
         if (settingsOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = true).consume()
+                            settingsOpen = false
+                        }
+                    }
+            )
             Box(
                 modifier = Modifier
                     .widthIn(max = maxContentWidth)
@@ -450,6 +509,8 @@ fun BuffyScreen(
                     buffyPx = buffyPx,
                     ballPct = ballPct,
                     voiceMode = voiceMode,
+                    themeMode = themeMode,
+                    maxPopoverHeight = (stageMaxHeight - stagePadTop - 60.dp).coerceAtLeast(180.dp),
                     onSizesChanged = { b, p ->
                         engine.touchActivity()
                         onSizesChanged(b, p)
@@ -461,6 +522,10 @@ fun BuffyScreen(
                     onVoiceModeSelected = { mode ->
                         engine.touchActivity()
                         onVoiceModeSelected(mode)
+                    },
+                    onThemeModeSelected = { mode ->
+                        engine.touchActivity()
+                        onThemeModeSelected(mode)
                     }
                 )
             }
@@ -576,6 +641,8 @@ private fun DockButton(
 @Composable
 private fun AudioDockButton(
     voiceState: VoiceState,
+    audioLevelProvider: () -> Float,
+    frameTickProvider: () -> Long,
     compactWidth: Boolean,
     compactLandscape: Boolean,
     onClick: () -> Unit,
@@ -585,25 +652,29 @@ private fun AudioDockButton(
     val isListening = voiceState == VoiceState.LISTENING
     val isSpeaking = voiceState == VoiceState.SPEAKING
 
-    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.38f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "micPulseAlpha"
-    )
-    val pulseExpand by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "micPulseExpand"
-    )
+    var pulseAlphaState: State<Float>? = null
+    var pulseExpandState: State<Float>? = null
+    if (isListening || isSpeaking) {
+        val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+        pulseAlphaState = pulseTransition.animateFloat(
+            initialValue = 0.38f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "micPulseAlpha"
+        )
+        pulseExpandState = pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "micPulseExpand"
+        )
+    }
 
     val bgColor = when {
         isListening -> palette.listeningRed
@@ -623,19 +694,33 @@ private fun AudioDockButton(
     val fontSize = if (compactWidth || compactLandscape) 12.sp else 13.sp
     val iconSize = if (compactWidth) 15 else 17
 
-    Box(contentAlignment = Alignment.Center) {
-        if (isListening) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(0.dp)
-                    .border(
-                        width = (pulseExpand / 2f).dp.coerceAtLeast(1.dp),
-                        color = palette.listeningRed.copy(alpha = pulseAlpha),
-                        shape = RoundedCornerShape(13.dp)
-                    )
-            )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = if (isListening || isSpeaking) {
+            val haloColor = if (isListening) palette.listeningRed else palette.body
+            Modifier.drawBehind {
+                // Observe frameTick inside DrawScope while active so halo tracks live mic/voice level at 60fps
+                val unusedTick = frameTickProvider()
+                if (unusedTick < 0L) return@drawBehind
+                val level = audioLevelProvider().coerceIn(0f, 1f)
+                val pulseAlpha = pulseAlphaState?.value ?: 0f
+                val pulseExpand = pulseExpandState?.value ?: 0f
+                val levelBoost = level * 3.5f
+                val haloWidthPx = ((pulseExpand / 2f) + levelBoost).coerceAtLeast(1f).dp.toPx()
+                val haloAlpha = (pulseAlpha + level * 0.45f).coerceIn(0.15f, 0.85f)
+                val radiusPx = 13.dp.toPx()
+                drawRoundRect(
+                    color = haloColor.copy(alpha = haloAlpha),
+                    topLeft = Offset(-haloWidthPx * 0.5f, -haloWidthPx * 0.5f),
+                    size = Size(size.width + haloWidthPx, size.height + haloWidthPx),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    style = Stroke(width = haloWidthPx)
+                )
+            }
+        } else {
+            Modifier
         }
+    ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(11.dp))
@@ -665,23 +750,54 @@ private fun AudioDockButton(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsPopover(
     buffyPx: Int,
     ballPct: Int,
     voiceMode: VoiceMode,
+    themeMode: ThemeMode,
+    maxPopoverHeight: androidx.compose.ui.unit.Dp,
     onSizesChanged: (Int, Int) -> Unit,
     onReset: () -> Unit,
-    onVoiceModeSelected: (VoiceMode) -> Unit
+    onVoiceModeSelected: (VoiceMode) -> Unit,
+    onThemeModeSelected: (ThemeMode) -> Unit
 ) {
     val palette = LocalBuffyPalette.current
+    val buffySliderState = remember {
+        SliderState(
+            buffyPx.toFloat(),
+            (Constants.MAX_BUFFY_PX - Constants.MIN_BUFFY_PX) / Constants.BUFFY_STEP_PX - 1,
+            Constants.MIN_BUFFY_PX.toFloat()..Constants.MAX_BUFFY_PX.toFloat()
+        )
+    }
+    val ballSliderState = remember {
+        SliderState(
+            ballPct.toFloat(),
+            (Constants.MAX_BALL_PCT - Constants.MIN_BALL_PCT) / Constants.BALL_STEP_PCT - 1,
+            Constants.MIN_BALL_PCT.toFloat()..Constants.MAX_BALL_PCT.toFloat()
+        )
+    }
+
+    LaunchedEffect(buffyPx) {
+        if (!buffySliderState.isDragging && buffySliderState.value.roundToInt() != buffyPx) {
+            buffySliderState.value = buffyPx.toFloat()
+        }
+    }
+    LaunchedEffect(ballPct) {
+        if (!ballSliderState.isDragging && ballSliderState.value.roundToInt() != ballPct) {
+            ballSliderState.value = ballPct.toFloat()
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
         border = BorderStroke(1.dp, palette.line),
         shadowElevation = 10.dp,
         modifier = Modifier
-            .width(264.dp)
+            .width(272.dp)
+            .heightIn(max = maxPopoverHeight)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = true).consume()
@@ -689,7 +805,9 @@ private fun SettingsPopover(
             }
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -718,88 +836,86 @@ private fun SettingsPopover(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_buffy_size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.ink
-                    )
-                    Text(
-                        text = "${buffyPx}px",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.muted
-                    )
+            SizeSettingSlider(
+                label = stringResource(R.string.settings_buffy_size),
+                valueText = "${buffyPx}px",
+                state = buffySliderState,
+                onValueChange = { raw ->
+                    buffySliderState.value = raw
+                    val stepped = Constants.MIN_BUFFY_PX +
+                        ((raw - Constants.MIN_BUFFY_PX) / Constants.BUFFY_STEP_PX).roundToInt() * Constants.BUFFY_STEP_PX
+                    onSizesChanged(stepped.coerceIn(Constants.MIN_BUFFY_PX, Constants.MAX_BUFFY_PX), ballPct)
                 }
-                Slider(
-                    value = buffyPx.toFloat(),
-                    onValueChange = { raw ->
-                        val stepped = Constants.MIN_BUFFY_PX +
-                            ((raw - Constants.MIN_BUFFY_PX) / Constants.BUFFY_STEP_PX).roundToInt() * Constants.BUFFY_STEP_PX
-                        onSizesChanged(stepped.coerceIn(Constants.MIN_BUFFY_PX, Constants.MAX_BUFFY_PX), ballPct)
-                    },
-                    valueRange = Constants.MIN_BUFFY_PX.toFloat()..Constants.MAX_BUFFY_PX.toFloat(),
-                    steps = (Constants.MAX_BUFFY_PX - Constants.MIN_BUFFY_PX) / Constants.BUFFY_STEP_PX - 1,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.body,
-                        activeTrackColor = palette.body
-                    )
-                )
-            }
+            )
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+            SizeSettingSlider(
+                label = stringResource(R.string.settings_ball_size),
+                valueText = "$ballPct%",
+                state = ballSliderState,
+                onValueChange = { raw ->
+                    ballSliderState.value = raw
+                    val stepped = Constants.MIN_BALL_PCT +
+                        ((raw - Constants.MIN_BALL_PCT) / Constants.BALL_STEP_PCT).roundToInt() * Constants.BALL_STEP_PCT
+                    onSizesChanged(buffyPx, stepped.coerceIn(Constants.MIN_BALL_PCT, Constants.MAX_BALL_PCT))
+                }
+            )
+
+            // Theme option (Auto system vs Manual Light / Dark)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_theme),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.ink
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_ball_size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.ink
+                    OptionChip(
+                        label = stringResource(R.string.theme_auto),
+                        selected = themeMode == ThemeMode.AUTO,
+                        onClick = { onThemeModeSelected(ThemeMode.AUTO) }
                     )
-                    Text(
-                        text = "$ballPct%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.muted
+                    OptionChip(
+                        label = stringResource(R.string.theme_light),
+                        selected = themeMode == ThemeMode.LIGHT,
+                        onClick = { onThemeModeSelected(ThemeMode.LIGHT) }
+                    )
+                    OptionChip(
+                        label = stringResource(R.string.theme_dark),
+                        selected = themeMode == ThemeMode.DARK,
+                        onClick = { onThemeModeSelected(ThemeMode.DARK) }
                     )
                 }
-                Slider(
-                    value = ballPct.toFloat(),
-                    onValueChange = { raw ->
-                        val stepped = Constants.MIN_BALL_PCT +
-                            ((raw - Constants.MIN_BALL_PCT) / Constants.BALL_STEP_PCT).roundToInt() * Constants.BALL_STEP_PCT
-                        onSizesChanged(buffyPx, stepped.coerceIn(Constants.MIN_BALL_PCT, Constants.MAX_BALL_PCT))
-                    },
-                    valueRange = Constants.MIN_BALL_PCT.toFloat()..Constants.MAX_BALL_PCT.toFloat(),
-                    steps = (Constants.MAX_BALL_PCT - Constants.MIN_BALL_PCT) / Constants.BALL_STEP_PCT - 1,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.body,
-                        activeTrackColor = palette.body
-                    )
-                )
             }
 
             // Optional Voice Mode toggle (Echo default vs Speech)
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = stringResource(R.string.settings_voice_mode),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.ink
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    VoiceModeChip(
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OptionChip(
                         label = stringResource(R.string.voice_mode_echo),
                         selected = voiceMode == VoiceMode.ECHO,
                         onClick = { onVoiceModeSelected(VoiceMode.ECHO) }
                     )
-                    VoiceModeChip(
+                    OptionChip(
                         label = stringResource(R.string.voice_mode_speech),
                         selected = voiceMode == VoiceMode.SPEECH,
                         onClick = { onVoiceModeSelected(VoiceMode.SPEECH) }
@@ -810,8 +926,44 @@ private fun SettingsPopover(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceModeChip(
+private fun SizeSettingSlider(
+    label: String,
+    valueText: String,
+    state: SliderState,
+    onValueChange: (Float) -> Unit
+) {
+    val palette = LocalBuffyPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.ink
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.muted
+            )
+        }
+        Slider(
+            state = state,
+            onValueChange = onValueChange,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.body,
+                activeTrackColor = palette.body
+            )
+        )
+    }
+}
+
+@Composable
+private fun OptionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit

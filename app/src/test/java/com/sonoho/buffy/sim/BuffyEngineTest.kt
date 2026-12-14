@@ -138,4 +138,208 @@ class BuffyEngineTest {
         assertEquals(Constants.BASE_BR * 0.6f, engine.ballRadius, 0.001f)
         assertEquals(Constants.FLOOR_Y - engine.ballRadius, engine.ballFloorY, 0.001f)
     }
+
+    @Test
+    fun `topspin and wall friction couple linear velocity and angular spin`() {
+        val engine = BuffyEngine(random = Random(3))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -120f, right = 360f, top = -160f, buffyCeilY = -180f)
+        engine.toggleFootball()
+        // Move Buffy away and drop ball straight down with strong clockwise topspin
+        engine.ball.x = 260f
+        engine.ball.y = engine.ballFloorY - 25f
+        engine.ball.vx = 0f
+        engine.ball.vy = 450f
+        engine.ball.av = 28f // clockwise topspin
+
+        var t = 0.0
+        repeat(20) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertTrue("Topspin bounce should accelerate ball rightward (vx=${engine.ball.vx})", engine.ball.vx > 40f)
+        assertTrue("Ball must bounce upward after floor hit (vy=${engine.ball.vy})", engine.ball.vy < 0f)
+    }
+
+    @Test
+    fun `vertical dual buffy collision bounces cleanly instead of horizontal teleport`() {
+        val engine = BuffyEngine(random = Random(11))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -160f, right = 400f, top = -200f, buffyCeilY = -220f)
+        engine.toggleFootball()
+        engine.toggleDual()
+        // Place ball far away and drop Buffy 2 directly onto Buffy 1's head
+        engine.ball.x = 340f
+        engine.ball.vx = 0f
+        engine.b2.x = engine.bxBuffy + 5f
+        engine.b2.y = -115f // overlapping vertically (< 128) with smaller overlap than horizontal (< 118)
+        engine.b2.vy = 260f
+
+        var t = 0.0
+        repeat(10) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertTrue("Buffy 2 falling on Buffy 1 should rebound upward or clear separation", engine.b2.y <= -80f || engine.b2.vy < 0f)
+    }
+
+    @Test
+    fun `gravity settles airborne buffy smoothly when returning to idle mid-hop`() {
+        val engine = BuffyEngine(random = Random(8))
+        engine.initClock(1.0)
+        engine.setVoiceSpeaking("hi", isMuted = false)
+        engine.updateVoiceOutputAmplitude(1.0f)
+
+        var t = 1.0
+        var hopped = false
+        for (i in 0 until 100) {
+            t += 0.016
+            engine.step(0.016f, t)
+            if (engine.y < -4f && engine.vy > 0f) {
+                hopped = true
+                break
+            }
+        }
+        assertTrue("Expected vocal hop during speech", hopped)
+        engine.endVoiceSession()
+        assertEquals(Mode.IDLE, engine.mode)
+        val yBefore = engine.y
+        repeat(5) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertTrue("Buffy should fall toward ground under gravity", engine.y > yBefore)
+        repeat(40) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(0f, engine.y, 0.001f)
+    }
+
+    @Test
+    fun `linear shake impulse moves ball and triggers hop`() {
+        val engine = BuffyEngine(random = Random(15))
+        engine.initClock(1.0)
+        engine.sensorLive = true
+        engine.toggleFootball()
+        engine.ball.vx = 0f
+        engine.ball.vy = 0f
+        engine.applyLinearAcceleration(12f, -10f, 2.0)
+        assertTrue("Shake X should impart horizontal velocity (vx=${engine.ball.vx})", engine.ball.vx > 50f)
+        assertTrue("Downward phone jerk should lift ball up (vy=${engine.ball.vy})", engine.ball.vy < -50f)
+        assertEquals("Strong jolt should hop Buffy", Mode.CROUCH, engine.mode)
+    }
+
+    @Test
+    fun `syncSensorStateToNeutral prevents spurious bounce-back tumble after display rotation`() {
+        val engine = BuffyEngine(random = Random(2))
+        engine.initClock(0.0)
+        engine.evaluateSensorState(55f, null, null, 1.0)
+        assertEquals(SensorOrientationState.LAND_RIGHT, engine.sensorState)
+        engine.syncSensorStateToNeutral(1.2)
+        assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
+        // Settling at 0 deg after screen rotated must NOT trigger another tumble
+        engine.evaluateSensorState(0f, null, null, 2.5)
+        assertEquals(SensorOrientationState.PORTRAIT, engine.sensorState)
+    }
+
+    @Test
+    fun `gravity settles airborne buffy with increasing downward velocity when interrupted to sleep`() {
+        val engine = BuffyEngine(random = Random(8))
+        engine.initClock(0.0)
+        engine.jump(1, 1f)
+        var t = 0.0
+        // Advance past ceiling/apex (~0.56s) so y < -40f and descending
+        repeat(35) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertTrue("Buffy should be high in air (y=${engine.y})", engine.y < -40f)
+        assertTrue("Buffy should be descending past apex (vy=${engine.vy})", engine.vy > 0f)
+
+        engine.enterSleep()
+        assertEquals(Mode.SLEEP, engine.mode)
+
+        val y0 = engine.y
+        repeat(5) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        val y1 = engine.y
+        repeat(5) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        val y2 = engine.y
+
+        val d1 = y1 - y0
+        val d2 = y2 - y1
+        assertTrue("Downward displacement must accelerate under gravity (d1=$d1, d2=$d2)", d1 > 0f && d2 > d1)
+
+        repeat(60) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(0f, engine.y, 0.001f)
+    }
+
+    @Test
+    fun `coulomb floor friction converts pure spin into rolling velocity`() {
+        val engine = BuffyEngine(random = Random(17))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -160f, right = 400f, top = -160f, buffyCeilY = -180f)
+        engine.toggleFootball()
+        engine.ball.x = 320f
+        engine.ball.y = engine.ballFloorY
+        engine.ball.vx = 0f
+        engine.ball.vy = 0f
+        engine.ball.av = 22f // clockwise topspin
+
+        var t = 0.0
+        repeat(25) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertTrue("Spinning ball on floor should roll rightward (vx=${engine.ball.vx})", engine.ball.vx > 20f)
+        val slip = abs(engine.ball.vx - engine.ball.av * engine.ballRadius)
+        assertTrue("Rolling slip should converge near 0 (slip=$slip)", slip < 5f)
+    }
+
+    @Test
+    fun `ball bounce during tumble does not override tumble mode or emit kick text`() {
+        var lastSaid: String? = null
+        val ui = object : SimUiBridge {
+            override fun onSay(text: String, durationMs: Long) { lastSaid = text }
+            override fun onSleepChanged(asleep: Boolean) = Unit
+            override fun onFootballChanged(active: Boolean) = Unit
+            override fun onDualChanged(active: Boolean) = Unit
+            override fun onStopVoiceRequested() = Unit
+        }
+        val engine = BuffyEngine(uiBridge = ui, random = Random(19))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -160f, right = 400f, top = -160f, buffyCeilY = -180f)
+        engine.toggleFootball()
+        engine.triggerOrientationTumble(1, toLandscape = true)
+        assertEquals(Mode.TUMBLE, engine.mode)
+        assertEquals(Constants.MSG_TUMBLE_LAND, lastSaid)
+
+        engine.ball.x = Constants.BUFFY_CENTER_X + engine.bxBuffy + 50f
+        engine.ball.y = Constants.BUFFY_CENTER_Y + engine.y
+        engine.ball.vx = -300f
+        engine.ball.vy = 0f
+        engine.step(0.016f, 0.016)
+
+        assertEquals(Mode.TUMBLE, engine.mode)
+        assertEquals(Constants.MSG_TUMBLE_LAND, lastSaid)
+    }
+
+    @Test
+    fun `zero dt dance step does not apply duplicate spring impulses`() {
+        val engine = BuffyEngine(random = Random(23))
+        engine.initClock(0.0)
+        engine.act("dance", fromUser = true)
+        val initialVy = engine.vy
+        engine.step(0f, 0.0)
+        assertEquals(initialVy, engine.vy, 0.001f)
+    }
 }
