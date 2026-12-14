@@ -78,6 +78,7 @@ class BuffyVoiceImpl(
     private data class RecordHandle(
         val record: AudioRecord,
         val sampleRate: Int,
+        val source: Int,
         val noiseSuppressor: NoiseSuppressor?
     )
 
@@ -158,7 +159,15 @@ class BuffyVoiceImpl(
     }
 
     override fun onAudioButtonClick() {
-        if (engine.ball.active) return
+        Log.i(
+            TAG,
+            "onAudioButtonClick state=${_state.value} ballActive=${engine.ball.active} " +
+                "mode=${engine.mode} voiceMode=$voiceMode hasPerm=${hasMicPermission()}"
+        )
+        if (engine.ball.active) {
+            onSay(Constants.MSG_FOOTBALL_IDLE, 2000L)
+            return
+        }
         engine.touchActivity()
 
         when (_state.value) {
@@ -182,7 +191,6 @@ class BuffyVoiceImpl(
                 return
             }
             VoiceState.IDLE -> {
-                if (engine.mode == com.sonoho.buffy.sim.Mode.TUMBLE) return
                 if (!hasMicPermission()) {
                     if (askedPermissionBefore) {
                         onPermissionEvent(PermissionRequestEvent.RequestMicPermission)
@@ -197,12 +205,17 @@ class BuffyVoiceImpl(
     }
 
     override fun onPermissionResult(granted: Boolean, shouldShowRationale: Boolean) {
+        onPermissionResult(granted, shouldShowRationale, autoSuppressed = false)
+    }
+
+    fun onPermissionResult(granted: Boolean, shouldShowRationale: Boolean, autoSuppressed: Boolean) {
+        Log.i(TAG, "onPermissionResult granted=$granted shouldShowRationale=$shouldShowRationale autoSuppressed=$autoSuppressed")
         if (granted) {
             askedPermissionBefore = false
             startVoiceSession()
         } else {
             onSay(Constants.MSG_MIC_DENIED, 4000L)
-            if (askedPermissionBefore && !shouldShowRationale) {
+            if ((askedPermissionBefore || autoSuppressed) && !shouldShowRationale) {
                 onPermissionEvent(PermissionRequestEvent.ShowAppSettingsPrompt)
             }
             askedPermissionBefore = true
@@ -260,14 +273,17 @@ class BuffyVoiceImpl(
         registerNoisyReceiver()
         engine.setVoiceListening()
         onSay(Constants.MSG_LISTENING, 6000L)
-        soundFx.playBeep(420f, 640f, 0.1f, SfxWave.SINE, 0.04f)
+        soundFx.playBeep(420f, 640f, 0.08f, SfxWave.SINE, 0.03f)
 
         activeJob = scope.launch(Dispatchers.IO) {
             prevJob?.cancelAndJoin()
+            // Wait briefly for start beep to finish before opening mic capture so VAD noise calibration stays clean
+            delay(115L)
             if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
                 return@launch
             }
-            val handle = openAudioRecord()
+            val triedSources = HashSet<Int>()
+            val handle = openAudioRecord(triedSources)
             if (handle == null) {
                 Log.e(TAG, "Failed to initialize AudioRecord")
                 withContext(Dispatchers.Main) {
@@ -281,22 +297,25 @@ class BuffyVoiceImpl(
                 return@launch
             }
             activeRecordHandle = handle
+            triedSources.add(handle.source)
 
-            val srcRate = handle.sampleRate
-            val srcFrameSamples = max(1, (srcRate * Constants.AUDIO_FRAME_MS) / 1000)
-            val rawFrame = ShortArray(srcFrameSamples)
+            var activeHandle: RecordHandle = handle
             var capturedForEcho: ShortArray? = null
             var useBabbleFallback = false
             var consecutiveZeroFrames = 0
+            var sawNonZeroSample = false
 
             try {
-                handle.record.startRecording()
-                if (handle.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                var srcRate = activeHandle.sampleRate
+                var rawFrame = ShortArray(max(1, (srcRate * Constants.AUDIO_FRAME_MS) / 1000))
+
+                activeHandle.record.startRecording()
+                if (activeHandle.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     throw IllegalStateException("AudioRecord did not enter RECORDSTATE_RECORDING")
                 }
 
                 while (isActive && sessionCounter.get() == mySession && _state.value == VoiceState.LISTENING) {
-                    val read = handle.record.read(rawFrame, 0, rawFrame.size, AudioRecord.READ_BLOCKING)
+                    val read = activeHandle.record.read(rawFrame, 0, rawFrame.size, AudioRecord.READ_BLOCKING)
                     if (read < 0) {
                         Log.e(TAG, "AudioRecord.read error code=$read")
                         withContext(Dispatchers.Main) {
@@ -318,6 +337,23 @@ class BuffyVoiceImpl(
                     }
                     if (allZero) {
                         consecutiveZeroFrames++
+                        // If initial audio source streams only bit-exact zeros for ~0.5s, fall back to alternate AudioSource
+                        if (!sawNonZeroSample && consecutiveZeroFrames >= 25) {
+                            val fallback = openAudioRecord(triedSources)
+                            if (fallback != null) {
+                                Log.w(TAG, "Source ${activeHandle.source} produced zeros; switching to source=${fallback.source}")
+                                releaseAudioRecord()
+                                activeHandle = fallback
+                                activeRecordHandle = fallback
+                                triedSources.add(fallback.source)
+                                srcRate = fallback.sampleRate
+                                rawFrame = ShortArray(max(1, (srcRate * Constants.AUDIO_FRAME_MS) / 1000))
+                                consecutiveZeroFrames = 0
+                                vad.reset()
+                                fallback.record.startRecording()
+                                continue
+                            }
+                        }
                         if (consecutiveZeroFrames >= 90) { // ~1.8s of literal bit-exact zeros (privacy mute / dead HAL)
                             Log.w(TAG, "AudioRecord delivered $consecutiveZeroFrames consecutive all-zero frames")
                             withContext(Dispatchers.Main) {
@@ -328,6 +364,7 @@ class BuffyVoiceImpl(
                             return@launch
                         }
                     } else {
+                        sawNonZeroSample = true
                         consecutiveZeroFrames = 0
                     }
 
@@ -343,11 +380,13 @@ class BuffyVoiceImpl(
                             engine.updateMicLevel(res.micLevel)
                         }
                         is VadStepResult.UtteranceReady -> {
+                            Log.i(TAG, "VAD UtteranceReady samples=${res.pcm.size}")
                             capturedForEcho = res.pcm
                             break
                         }
                         VadStepResult.TimeoutNoSpeech,
                         VadStepResult.ShortUtteranceIgnored -> {
+                            Log.i(TAG, "VAD finished without full utterance: $res")
                             useBabbleFallback = true
                             break
                         }
@@ -365,7 +404,7 @@ class BuffyVoiceImpl(
                 return@launch
             } finally {
                 // Always release AudioRecord BEFORE playing!
-                if (sessionCounter.get() == mySession || activeRecordHandle === handle) {
+                if (sessionCounter.get() == mySession || activeRecordHandle === activeHandle) {
                     releaseAudioRecord()
                 }
             }
@@ -827,8 +866,8 @@ class BuffyVoiceImpl(
                         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                             engineRef.setLanguage(Locale.getDefault())
                         }
-                        engineRef.setPitch(2.0f)
-                        engineRef.setSpeechRate(1.1f)
+                        engineRef.setPitch(1.05f)
+                        engineRef.setSpeechRate(1.0f)
                         val uttId = UUID.randomUUID().toString()
                         engineRef.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
@@ -923,23 +962,24 @@ class BuffyVoiceImpl(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openAudioRecord(): RecordHandle? {
+    private fun openAudioRecord(excludeSources: Set<Int> = emptySet()): RecordHandle? {
         val rates = intArrayOf(Constants.AUDIO_SAMPLE_RATE, 48000, 16000)
         val sources = intArrayOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.DEFAULT
         )
-        for (rate in rates) {
-            val minBuf = AudioRecord.getMinBufferSize(
-                rate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) continue
-            val frameBytes = ((rate * Constants.AUDIO_FRAME_MS) / 1000) * 2
-            val bufSize = maxOf(minBuf, frameBytes * 4)
-            for (src in sources) {
+        for (src in sources) {
+            if (src in excludeSources) continue
+            for (rate in rates) {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    rate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) continue
+                val frameBytes = ((rate * Constants.AUDIO_FRAME_MS) / 1000) * 2
+                val bufSize = maxOf(minBuf, frameBytes * 4)
                 val rec = runCatching {
                     AudioRecord(
                         src,
@@ -958,12 +998,12 @@ class BuffyVoiceImpl(
                         null
                     }
                     Log.i(TAG, "Opened AudioRecord rate=$rate source=$src ns=${ns != null}")
-                    return RecordHandle(rec, rate, ns)
+                    return RecordHandle(rec, rate, src, ns)
                 }
                 runCatching { rec?.release() }
             }
         }
-        Log.e(TAG, "No working AudioRecord configuration found")
+        Log.e(TAG, "No working AudioRecord configuration found (excluded=$excludeSources)")
         return null
     }
 

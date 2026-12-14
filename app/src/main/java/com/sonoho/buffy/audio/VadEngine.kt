@@ -2,6 +2,7 @@ package com.sonoho.buffy.audio
 
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -82,8 +83,8 @@ class VadEngine(
             frameCount++
             listenElapsedMs += frameMs
 
-            // Early speech onset guard if user starts talking loudly right away
-            if (rms > 0.06f) {
+            // Early speech onset guard if user starts talking right away
+            if (rms > 0.032f) {
                 pendingStartFrames.add(frame.copyOf())
                 if (pendingStartFrames.size >= startHoldFrames) {
                     val quietCount = (frameCount - pendingStartFrames.size).coerceAtLeast(0)
@@ -206,13 +207,28 @@ class VadEngine(
      */
     fun flushManualStop(): ShortArray? {
         if (!speechStarted) {
-            if (pendingStartFrames.isEmpty()) return null
+            val threshold = maxOf(0.008f, Constants.VAD_FLOOR_MULTIPLIER * noiseFloor * 0.7f)
+            var voicedFrames = 0
+            for (pre in preRoll) {
+                if (computeRms(pre) > threshold) voicedFrames++
+            }
+            for (pending in pendingStartFrames) {
+                if (computeRms(pending) > threshold) voicedFrames++
+            }
+            if (pendingStartFrames.isEmpty() && voicedFrames < 3) return null
             for (pre in preRoll) appendCaptured(pre)
             for (pending in pendingStartFrames) {
                 appendCaptured(pending)
                 activeSpeechSamples += pending.size
             }
             pendingStartFrames.clear()
+            completed = true
+            val minManualSamples = (sampleRate * 0.06f).toInt()
+            return if (capturedSamples.size >= minManualSamples && (activeSpeechSamples >= minUtteranceSamples || voicedFrames >= 3)) {
+                capturedSamples.toShortArray()
+            } else {
+                null
+            }
         }
         completed = true
         return if (activeSpeechSamples >= minUtteranceSamples && capturedSamples.isNotEmpty()) {
@@ -266,7 +282,10 @@ class VadEngine(
         }
 
         fun updateMicLevel(prev: Float, rms: Float): Float {
-            return prev * 0.65f + BuffyEngine.clamp(rms * 5.5f, 0f, 1f) * 0.35f
+            val effective = max(0f, rms - 0.0025f)
+            val boosted = sqrt(BuffyEngine.clamp(effective * 16f, 0f, 1f))
+            val alpha = if (boosted > prev) 0.55f else 0.25f
+            return prev * (1f - alpha) + boosted * alpha
         }
 
         fun updateVoiceAmp(prev: Float, envAmp: Float): Float {

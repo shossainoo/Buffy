@@ -38,8 +38,8 @@ android {
         applicationId = "com.sonoho.buffy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -51,12 +51,17 @@ android {
                 storePassword = releaseStorePass
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
             isMinifyEnabled = false
         }
         release {
@@ -106,4 +111,21 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+val allowUnsignedRelease = providers.gradleProperty("allowUnsignedRelease")
+    .map { it.equals("true", ignoreCase = true) }
+    .getOrElse(false)
+
+gradle.taskGraph.whenReady {
+    val buildingRelease = allTasks.any {
+        it.name.contains("Release", ignoreCase = true) &&
+            (it.name.startsWith("assemble") || it.name.startsWith("package") || it.name.startsWith("bundle"))
+    }
+    if (buildingRelease && !hasReleaseSigning && !allowUnsignedRelease) {
+        throw GradleException(
+            "Release signing keystore is required so updates never require uninstalling. " +
+                "Configure keystore.properties or BUFFY_KEYSTORE_* env vars (or pass -PallowUnsignedRelease=true)."
+        )
+    }
 }

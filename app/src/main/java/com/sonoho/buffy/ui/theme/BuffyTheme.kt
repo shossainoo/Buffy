@@ -23,6 +23,105 @@ enum class ThemeMode {
     DARK
 }
 
+enum class ChildButtonTone {
+    RED,
+    GREEN,
+    BLUE,
+    YELLOW
+}
+
+@Immutable
+data class ChildButtonColors(
+    val bg: Color,
+    val border: Color,
+    val content: Color,
+    val activeBg: Color,
+    val activeBorder: Color,
+    val activeContent: Color
+)
+
+fun childDockButtonColors(
+    tone: ChildButtonTone,
+    darkTheme: Boolean
+): ChildButtonColors = when (tone) {
+    ChildButtonTone.RED -> if (darkTheme) {
+        ChildButtonColors(
+            bg = Color(0xFF3E1F23),
+            border = Color(0xFFF26368),
+            content = Color(0xFFFFB4B7),
+            activeBg = Color(0xFFE5484D),
+            activeBorder = Color(0xFFF87171),
+            activeContent = Color.White
+        )
+    } else {
+        ChildButtonColors(
+            bg = Color(0xFFFFE8E8),
+            border = Color(0xFFE5484D),
+            content = Color(0xFFB4232C),
+            activeBg = Color(0xFFE5484D),
+            activeBorder = Color(0xFFDC2626),
+            activeContent = Color.White
+        )
+    }
+    ChildButtonTone.GREEN -> if (darkTheme) {
+        ChildButtonColors(
+            bg = Color(0xFF183623),
+            border = Color(0xFF4ADE80),
+            content = Color(0xFF9AF0B7),
+            activeBg = Color(0xFF2FA85B),
+            activeBorder = Color(0xFF4ADE80),
+            activeContent = Color.White
+        )
+    } else {
+        ChildButtonColors(
+            bg = Color(0xFFE6F7EC),
+            border = Color(0xFF2FA85B),
+            content = Color(0xFF166534),
+            activeBg = Color(0xFF2FA85B),
+            activeBorder = Color(0xFF22944B),
+            activeContent = Color.White
+        )
+    }
+    ChildButtonTone.BLUE -> if (darkTheme) {
+        ChildButtonColors(
+            bg = Color(0xFF1B2E4B),
+            border = Color(0xFF60A5FA),
+            content = Color(0xFFB3D4FF),
+            activeBg = Color(0xFF3B82F6),
+            activeBorder = Color(0xFF60A5FA),
+            activeContent = Color.White
+        )
+    } else {
+        ChildButtonColors(
+            bg = Color(0xFFE7F1FF),
+            border = Color(0xFF3B82F6),
+            content = Color(0xFF1D4ED8),
+            activeBg = Color(0xFF3B82F6),
+            activeBorder = Color(0xFF2563EB),
+            activeContent = Color.White
+        )
+    }
+    ChildButtonTone.YELLOW -> if (darkTheme) {
+        ChildButtonColors(
+            bg = Color(0xFF3B3212),
+            border = Color(0xFFFACC15),
+            content = Color(0xFFFDE047),
+            activeBg = Color(0xFFFACC15),
+            activeBorder = Color(0xFFFDE047),
+            activeContent = Color(0xFF111827)
+        )
+    } else {
+        ChildButtonColors(
+            bg = Color(0xFFFEF6D6),
+            border = Color(0xFFEAB308),
+            content = Color(0xFF854D0E),
+            activeBg = Color(0xFFFACC15),
+            activeBorder = Color(0xFFCA8A04),
+            activeContent = Color(0xFF1F2937)
+        )
+    }
+}
+
 val NotoSansBengali = FontFamily(
     Font(R.font.noto_sans_bengali_regular, FontWeight.Normal),
     Font(R.font.noto_sans_bengali_regular, FontWeight.Medium),
@@ -32,6 +131,7 @@ val NotoSansBengali = FontFamily(
 
 @Immutable
 data class BuffyPalette(
+    val isDark: Boolean,
     val bg: Color,
     val surface: Color,
     val surfaceHover: Color,
@@ -61,6 +161,7 @@ data class BuffyPalette(
 )
 
 val LightBuffyPalette = BuffyPalette(
+    isDark = false,
     bg = Color(0xFFF5F7F3),
     surface = Color(0xFFFFFFFF),
     surfaceHover = Color(0xFFEDF3E8),
@@ -90,6 +191,7 @@ val LightBuffyPalette = BuffyPalette(
 )
 
 val DarkBuffyPalette = LightBuffyPalette.copy(
+    isDark = true,
     bg = Color(0xFF0F120F),
     surface = Color(0xFF181C18),
     surfaceHover = Color(0xFF222822),

@@ -27,12 +27,14 @@ import com.sonoho.buffy.sim.Bounds
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
 import com.sonoho.buffy.sim.EyeVariant
+import com.sonoho.buffy.sim.Mode
 import com.sonoho.buffy.sim.MouthShape
 import com.sonoho.buffy.sim.RenderPose
 import com.sonoho.buffy.ui.theme.BuffyPalette
 import com.sonoho.buffy.ui.theme.LocalBuffyPalette
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Computed SVG-to-Canvas stage layout metrics.
@@ -144,10 +146,31 @@ fun BuffyCanvas(
         engine.bounds = newBounds
 
         val pose = engine.pose
+        val mode = engine.mode
+        val listenLevel = engine.micLevel
+        val talkLevel = engine.voiceAmp
         withTransform({
             translate(metrics.wrapLeftPx, metrics.wrapTopPx)
             scale(metrics.scale, metrics.scale, pivot = Offset.Zero)
         }) {
+            // Audio listening / speaking stage aura & wave bars behind/above Buffy
+            if (mode == Mode.LISTEN) {
+                drawListeningIndicator(
+                    cx = Constants.BUFFY_CENTER_X + pose.bx,
+                    cy = Constants.BUFFY_CENTER_Y + pose.by,
+                    tick = unusedTick,
+                    micLevel = listenLevel,
+                    ringColor = palette.listeningRed
+                )
+            } else if (mode == Mode.TALK) {
+                drawSpeakingIndicator(
+                    cx = Constants.BUFFY_CENTER_X + pose.bx,
+                    cy = Constants.BUFFY_CENTER_Y + pose.by,
+                    tick = unusedTick,
+                    voiceAmp = talkLevel,
+                    ringColor = palette.body
+                )
+            }
             // Floor shadows
             drawEllipticalShadow(
                 brush = buffyShadowBrush,
@@ -520,4 +543,68 @@ private fun DrawScope.drawFootball(
             )
         }
     }
+}
+
+private fun DrawScope.drawListeningIndicator(
+    cx: Float,
+    cy: Float,
+    tick: Long,
+    micLevel: Float,
+    ringColor: Color
+) {
+    val phase = ((tick % 120L) / 120f)
+    val level = micLevel.coerceIn(0f, 1f)
+    for (ringIdx in 0..1) {
+        val p = (phase + ringIdx * 0.5f) % 1f
+        val radius = 84f + p * 34f + level * 18f
+        val alpha = (1f - p) * (0.28f + level * 0.42f)
+        drawCircle(
+            color = ringColor.copy(alpha = alpha.coerceIn(0f, 0.75f)),
+            radius = radius,
+            center = Offset(cx, cy),
+            style = Stroke(width = 2.6f + level * 2.4f)
+        )
+    }
+
+    // 5 animated sound-input bars floating cleanly above Buffy
+    val barCount = 5
+    val barWidth = 5.5f
+    val gap = 5.5f
+    val totalW = barCount * barWidth + (barCount - 1) * gap
+    val startX = cx - totalW * 0.5f
+    val baseY = cy - 92f
+    val t = (tick % 10000L) * 0.13f
+    for (i in 0 until barCount) {
+        val distCenter = kotlin.math.abs(i - 2)
+        val centerWeight = 1f - distCenter * 0.18f
+        val wave = 0.55f + 0.45f * sin(t + i * 1.15f)
+        val amp = (0.18f + level * 0.82f) * centerWeight * wave
+        val h = 7f + amp * 22f
+        val x = startX + i * (barWidth + gap)
+        drawRoundRect(
+            color = ringColor.copy(alpha = (0.55f + level * 0.4f).coerceIn(0f, 0.95f)),
+            topLeft = Offset(x, baseY - h * 0.5f),
+            size = Size(barWidth, h),
+            cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+        )
+    }
+}
+
+private fun DrawScope.drawSpeakingIndicator(
+    cx: Float,
+    cy: Float,
+    tick: Long,
+    voiceAmp: Float,
+    ringColor: Color
+) {
+    val level = voiceAmp.coerceIn(0f, 1f)
+    val phase = ((tick % 90L) / 90f)
+    val radius = 84f + phase * 26f + level * 14f
+    val alpha = (1f - phase) * (0.22f + level * 0.35f)
+    drawCircle(
+        color = ringColor.copy(alpha = alpha.coerceIn(0f, 0.7f)),
+        radius = radius,
+        center = Offset(cx, cy),
+        style = Stroke(width = 2.4f + level * 2f)
+    )
 }

@@ -68,8 +68,8 @@ object Constants {
     const val RAD_TO_DEG = 57.2958f
 
     // Audio DSP & Voice Parameters (Section 0 & 6)
-    const val PITCH_RATIO = 1.6f
-    const val RING_MOD_HZ = 70f
+    const val PITCH_RATIO = 1.35f
+    const val RING_MOD_HZ = 60f
     const val SFX_GAIN = 3.0f
     const val SFX_PEAK_CLAMP = 0.5f
 
@@ -77,21 +77,21 @@ object Constants {
     const val AUDIO_FRAME_MS = 20
     const val AUDIO_FRAME_SAMPLES = (AUDIO_SAMPLE_RATE * AUDIO_FRAME_MS) / 1000 // 882
     const val VAD_NOISE_FLOOR_MS = 300
-    const val VAD_MIN_RMS = 0.0255f
+    const val VAD_MIN_RMS = 0.0105f
     const val VAD_FLOOR_MULTIPLIER = 3.0f
-    const val VAD_START_HOLD_MS = 80
+    const val VAD_START_HOLD_MS = 60
     const val VAD_PRE_ROLL_MS = 250
     const val VAD_SILENCE_END_SEC = 1.05f
     const val VAD_LISTEN_TIMEOUT_SEC = 5.5f
     const val VAD_HARD_CAP_MS = 8000
-    const val VAD_MIN_UTTERANCE_MS = 250
+    const val VAD_MIN_UTTERANCE_MS = 180
     const val VOICE_TARGET_DBFS = -3.0f
-    const val VOICE_RING_MOD_WET = 0.35f
-    const val VOICE_CRUSH_WET = 0.30f
+    const val VOICE_RING_MOD_WET = 0.06f
+    const val VOICE_CRUSH_WET = 0.0f
     const val VOICE_HP_HZ = 80f
-    const val VOICE_BP_LOW_HZ = 300f
-    const val VOICE_BP_HIGH_HZ = 3800f
-    const val VOICE_CHIRP_MS = 60
+    const val VOICE_BP_LOW_HZ = 120f
+    const val VOICE_BP_HIGH_HZ = 7500f
+    const val VOICE_CHIRP_MS = 45
     const val VOICE_CHIRP_F0_HZ = 700f
     const val VOICE_CHIRP_F1_HZ = 1100f
 

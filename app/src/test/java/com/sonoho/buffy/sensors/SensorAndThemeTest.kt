@@ -4,7 +4,9 @@ import android.view.Surface
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.ScreenOrientationMode
 import com.sonoho.buffy.sim.SensorOrientationState
+import com.sonoho.buffy.ui.theme.ChildButtonTone
 import com.sonoho.buffy.ui.theme.ThemeMode
+import com.sonoho.buffy.ui.theme.childDockButtonColors
 import com.sonoho.buffy.ui.theme.resolveDarkThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,5 +96,27 @@ class SensorAndThemeTest {
 
         assertTrue(resolveDarkThemeMode(ThemeMode.DARK, systemDark = false))
         assertTrue(resolveDarkThemeMode(ThemeMode.DARK, systemDark = true))
+    }
+
+    @Test
+    fun `gyro rotation rate nudges football and updates angular velocity`() {
+        val engine = BuffyEngine(random = Random(9))
+        engine.initClock(0.0)
+        engine.sensorLive = true
+        engine.toggleFootball()
+        engine.ball.vx = 0f
+        engine.ball.av = 0f
+        engine.applyGyroRotationRate(4.5f, 0.02f)
+        assertTrue("Gyro Z rotation should nudge ball horizontally (${engine.ball.vx})", engine.ball.vx < 0f)
+        assertTrue("Gyro Z rotation should impart angular spin (${engine.ball.av})", engine.ball.av < 0f)
+    }
+
+    @Test
+    fun `child dock colors provide distinct minimal red green blue yellow palettes`() {
+        val lightColors = ChildButtonTone.entries.map { childDockButtonColors(it, darkTheme = false) }
+        val darkColors = ChildButtonTone.entries.map { childDockButtonColors(it, darkTheme = true) }
+        assertEquals(4, lightColors.map { it.border }.toSet().size)
+        assertEquals(4, darkColors.map { it.border }.toSet().size)
+        assertEquals(4, lightColors.map { it.activeBg }.toSet().size)
     }
 }

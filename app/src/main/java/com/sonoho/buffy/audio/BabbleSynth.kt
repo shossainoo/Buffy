@@ -39,27 +39,29 @@ object BabbleSynth {
             val durSamples = max(1, (durSec * sampleRate).roundToInt())
             val f0 = notes[random.nextInt(notes.size)] * (0.94f + random.nextFloat() * 0.14f)
             val f1 = f0 * if (random.nextFloat() < 0.5f) 1.24f else 0.84f
-            val modFreq = 48f + random.nextFloat() * 28f
-            val formantHz = 1150f + random.nextFloat() * 750f
+            val modFreq = 26f + random.nextFloat() * 14f
+            val formantHz = 950f + random.nextFloat() * 650f
             val isTri = (i % 2 == 0)
 
             val dryBuf = FloatArray(durSamples)
             var phase = 0.0
             var modPhase = 0.0
-            val attackSamples = max(1, (0.022f * sampleRate).roundToInt())
+            val attackSamples = max(1, (0.025f * sampleRate).roundToInt())
 
             for (s in 0 until durSamples) {
                 val frac = s.toDouble() / durSamples
                 val baseFreq = f0 * (f1 / f0.toDouble()).pow(frac)
                 modPhase += 2.0 * PI * modFreq / sampleRate
-                val instFreq = max(40.0, baseFreq + 42.0 * sin(modPhase))
+                val instFreq = max(40.0, baseFreq + 22.0 * sin(modPhase))
                 phase += instFreq / sampleRate
                 val cyc = phase - kotlin.math.floor(phase)
-                val wave = if (isTri) {
+                val sineWave = sin(2.0 * PI * cyc).toFloat()
+                val warmWave = if (isTri) {
                     (4.0 * abs(cyc - 0.5) - 1.0).toFloat()
                 } else {
-                    (2.0 * cyc - 1.0).toFloat()
+                    sineWave
                 }
+                val wave = sineWave * 0.7f + warmWave * 0.3f
                 val env = if (s < attackSamples) {
                     s.toFloat() / attackSamples
                 } else {

@@ -10,11 +10,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,12 +91,15 @@ import com.sonoho.buffy.audio.VoiceMode
 import com.sonoho.buffy.audio.VoiceState
 import com.sonoho.buffy.sim.BuffyEngine
 import com.sonoho.buffy.sim.Constants
+import com.sonoho.buffy.ui.theme.ChildButtonTone
 import com.sonoho.buffy.ui.theme.LocalBuffyPalette
 import com.sonoho.buffy.ui.theme.ThemeMode
+import com.sonoho.buffy.ui.theme.childDockButtonColors
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -418,6 +423,7 @@ fun BuffyScreen(
                 ) {
                     DockButton(
                         label = stringResource(R.string.btn_jump),
+                        tone = ChildButtonTone.RED,
                         pressed = false,
                         compactWidth = isCompactWidth,
                         compactLandscape = isCompactLandscape,
@@ -425,6 +431,7 @@ fun BuffyScreen(
                     )
                     DockButton(
                         label = stringResource(R.string.btn_dance),
+                        tone = ChildButtonTone.GREEN,
                         pressed = false,
                         compactWidth = isCompactWidth,
                         compactLandscape = isCompactLandscape,
@@ -432,6 +439,7 @@ fun BuffyScreen(
                     )
                     DockButton(
                         label = stringResource(R.string.btn_wave),
+                        tone = ChildButtonTone.BLUE,
                         pressed = false,
                         compactWidth = isCompactWidth,
                         compactLandscape = isCompactLandscape,
@@ -439,6 +447,7 @@ fun BuffyScreen(
                     )
                     DockButton(
                         label = stringResource(R.string.btn_sleep),
+                        tone = ChildButtonTone.YELLOW,
                         pressed = isAsleep,
                         compactWidth = isCompactWidth,
                         compactLandscape = isCompactLandscape,
@@ -446,6 +455,7 @@ fun BuffyScreen(
                     )
                     DockButton(
                         label = stringResource(R.string.btn_football),
+                        tone = ChildButtonTone.GREEN,
                         pressed = footballActive,
                         compactWidth = isCompactWidth,
                         compactLandscape = isCompactLandscape,
@@ -457,6 +467,7 @@ fun BuffyScreen(
                     if (footballActive) {
                         DockButton(
                             label = stringResource(R.string.btn_dual),
+                            tone = ChildButtonTone.YELLOW,
                             pressed = dualActive,
                             compactWidth = isCompactWidth,
                             compactLandscape = isCompactLandscape,
@@ -596,6 +607,7 @@ private fun TopIconButton(
 @Composable
 private fun DockButton(
     label: String,
+    tone: ChildButtonTone,
     pressed: Boolean,
     compactWidth: Boolean,
     compactLandscape: Boolean,
@@ -603,9 +615,10 @@ private fun DockButton(
     leadingIcon: (@Composable (Color) -> Unit)? = null
 ) {
     val palette = LocalBuffyPalette.current
-    val bgColor = if (pressed) palette.body else Color.Transparent
-    val contentColor = if (pressed) Color.White else palette.ink
-    val borderColor = if (pressed) palette.body else Color.Transparent
+    val toneColors = childDockButtonColors(tone, palette.isDark)
+    val bgColor = if (pressed) toneColors.activeBg else toneColors.bg
+    val contentColor = if (pressed) toneColors.activeContent else toneColors.content
+    val borderColor = if (pressed) toneColors.activeBorder else toneColors.border
     val minHeight = if (compactLandscape) 32.dp else if (compactWidth) 34.dp else 38.dp
     val padH = if (compactWidth) 10.dp else if (compactLandscape) 12.dp else 14.dp
     val padV = if (compactLandscape) 6.dp else if (compactWidth) 7.dp else 8.dp
@@ -613,9 +626,9 @@ private fun DockButton(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(11.dp),
+        shape = RoundedCornerShape(12.dp),
         color = bgColor,
-        border = BorderStroke(1.dp, borderColor)
+        border = BorderStroke(1.5.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
@@ -652,41 +665,40 @@ private fun AudioDockButton(
     val isListening = voiceState == VoiceState.LISTENING
     val isSpeaking = voiceState == VoiceState.SPEAKING
 
+    val activeTone = when {
+        isListening -> ChildButtonTone.RED
+        isSpeaking -> ChildButtonTone.GREEN
+        else -> ChildButtonTone.BLUE
+    }
+    val toneColors = childDockButtonColors(activeTone, palette.isDark)
+
     var pulseAlphaState: State<Float>? = null
     var pulseExpandState: State<Float>? = null
     if (isListening || isSpeaking) {
         val pulseTransition = rememberInfiniteTransition(label = "micPulse")
         pulseAlphaState = pulseTransition.animateFloat(
-            initialValue = 0.38f,
-            targetValue = 0f,
+            initialValue = 0.55f,
+            targetValue = 0.08f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1100),
+                animation = tween(900),
                 repeatMode = RepeatMode.Restart
             ),
             label = "micPulseAlpha"
         )
         pulseExpandState = pulseTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 7f,
+            initialValue = 1.5f,
+            targetValue = 7.5f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1100),
+                animation = tween(900),
                 repeatMode = RepeatMode.Restart
             ),
             label = "micPulseExpand"
         )
     }
 
-    val bgColor = when {
-        isListening -> palette.listeningRed
-        isSpeaking -> palette.body
-        else -> Color.Transparent
-    }
-    val contentColor = if (isListening || isSpeaking) Color.White else palette.ink
-    val borderColor = when {
-        isListening -> palette.listeningRed
-        isSpeaking -> palette.body
-        else -> Color.Transparent
-    }
+    val bgColor = if (isListening || isSpeaking) toneColors.activeBg else toneColors.bg
+    val contentColor = if (isListening || isSpeaking) toneColors.activeContent else toneColors.content
+    val borderColor = if (isListening || isSpeaking) toneColors.activeBorder else toneColors.border
 
     val minHeight = if (compactLandscape) 32.dp else if (compactWidth) 34.dp else 38.dp
     val padH = if (compactWidth) 10.dp else if (compactLandscape) 12.dp else 14.dp
@@ -697,36 +709,40 @@ private fun AudioDockButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = if (isListening || isSpeaking) {
-            val haloColor = if (isListening) palette.listeningRed else palette.body
+            val haloColor = toneColors.activeBg
             Modifier.drawBehind {
                 // Observe frameTick inside DrawScope while active so halo tracks live mic/voice level at 60fps
                 val unusedTick = frameTickProvider()
                 if (unusedTick < 0L) return@drawBehind
                 val level = audioLevelProvider().coerceIn(0f, 1f)
-                val pulseAlpha = pulseAlphaState?.value ?: 0f
-                val pulseExpand = pulseExpandState?.value ?: 0f
-                val levelBoost = level * 3.5f
-                val haloWidthPx = ((pulseExpand / 2f) + levelBoost).coerceAtLeast(1f).dp.toPx()
-                val haloAlpha = (pulseAlpha + level * 0.45f).coerceIn(0.15f, 0.85f)
-                val radiusPx = 13.dp.toPx()
+                val pulseAlpha = pulseAlphaState?.value ?: 0.25f
+                val pulseExpand = pulseExpandState?.value ?: 2f
+                val expandPx = (pulseExpand + level * 5f).dp.toPx()
+                val strokePx = (2.2f + level * 2.2f).dp.toPx()
+                val haloAlpha = (pulseAlpha + level * 0.4f).coerceIn(0.2f, 0.9f)
+                val radiusPx = (12.dp.toPx() + expandPx * 0.5f)
                 drawRoundRect(
                     color = haloColor.copy(alpha = haloAlpha),
-                    topLeft = Offset(-haloWidthPx * 0.5f, -haloWidthPx * 0.5f),
-                    size = Size(size.width + haloWidthPx, size.height + haloWidthPx),
+                    topLeft = Offset(-expandPx, -expandPx),
+                    size = Size(size.width + expandPx * 2f, size.height + expandPx * 2f),
                     cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = haloWidthPx)
+                    style = Stroke(width = strokePx)
                 )
             }
         } else {
             Modifier
         }
     ) {
+        val shape = RoundedCornerShape(12.dp)
+        val interactionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(11.dp))
+                .clip(shape)
                 .background(bgColor)
-                .border(1.dp, borderColor, RoundedCornerShape(11.dp))
+                .border(1.5.dp, borderColor, shape)
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = onDebugLongClick
@@ -745,7 +761,43 @@ private fun AudioDockButton(
                     color = contentColor,
                     maxLines = 1
                 )
+                if (isListening || isSpeaking) {
+                    AnimatedLevelBars(
+                        color = contentColor,
+                        audioLevelProvider = audioLevelProvider,
+                        frameTickProvider = frameTickProvider
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedLevelBars(
+    color: Color,
+    audioLevelProvider: () -> Float,
+    frameTickProvider: () -> Long
+) {
+    Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp)) {
+        val tick = frameTickProvider()
+        val level = audioLevelProvider().coerceIn(0f, 1f)
+        val t = (tick % 10000L) * 0.14f
+        val barW = size.width / 5f
+        val gap = barW
+        val baseActivity = 0.25f + level * 0.75f
+        for (i in 0 until 3) {
+            val wave = 0.55f + 0.45f * sin(t + i * 1.35f)
+            val hFrac = (0.28f + 0.72f * baseActivity * wave).coerceIn(0.22f, 1f)
+            val barH = size.height * hFrac
+            val x = i * (barW + gap)
+            val y = (size.height - barH) * 0.5f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, y),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
+            )
         }
     }
 }

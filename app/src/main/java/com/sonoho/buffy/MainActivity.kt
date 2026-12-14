@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.StrictMode
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.Surface
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private var orientDebounceRunnable: Runnable? = null
     private var lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT
     private var lastDisplayRotation = Surface.ROTATION_0
+    private var lastPermRequestElapsedMs = 0L
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -97,11 +99,16 @@ class MainActivity : ComponentActivity() {
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val elapsedMs = SystemClock.elapsedRealtime() - lastPermRequestElapsedMs
         val shouldShowRationale = ActivityCompat.shouldShowRequestPermissionRationale(
             this,
             Manifest.permission.RECORD_AUDIO
         )
-        voice.onPermissionResult(granted, shouldShowRationale)
+        voice.onPermissionResult(
+            granted = granted,
+            shouldShowRationale = shouldShowRationale,
+            autoSuppressed = !granted && !shouldShowRationale && elapsedMs in 0L..350L
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,8 +171,10 @@ class MainActivity : ComponentActivity() {
             onPermissionEvent = { evt ->
                 runOnMain {
                     when (evt) {
-                        PermissionRequestEvent.RequestMicPermission ->
+                        PermissionRequestEvent.RequestMicPermission -> {
+                            lastPermRequestElapsedMs = SystemClock.elapsedRealtime()
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                         PermissionRequestEvent.ShowMicRationale ->
                             showRationaleDialog = true
                         PermissionRequestEvent.ShowAppSettingsPrompt ->
@@ -295,6 +304,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onConfirmRationale = {
                         showRationaleDialog = false
+                        lastPermRequestElapsedMs = SystemClock.elapsedRealtime()
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
                     onDismissAppSettings = {

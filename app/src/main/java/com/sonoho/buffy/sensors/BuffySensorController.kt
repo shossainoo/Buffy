@@ -35,6 +35,8 @@ class BuffySensorController(
     private val rotSensor: Sensor? =
         sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private val gravitySensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    private val gyroSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val accelSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val linearAccelSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
 
@@ -46,6 +48,8 @@ class BuffySensorController(
     private var smoothGz = 0f
     private var displayRotation = Surface.ROTATION_0
     private var hasRotationSample = false
+    private var hasGravitySample = false
+    private var lastGyroNs = 0L
     private var lastDevUpX = 0f
     private var lastDevUpY = 1f
     private var physicalOrientation = ScreenOrientationMode.PORTRAIT
@@ -64,7 +68,7 @@ class BuffySensorController(
     }
 
     val hasAnySensor: Boolean
-        get() = rotSensor != null || accelSensor != null
+        get() = rotSensor != null || gravitySensor != null || accelSensor != null || gyroSensor != null
 
     val isEnabled: Boolean
         get() = userEnabled && hasAnySensor
@@ -82,6 +86,7 @@ class BuffySensorController(
             smoothGx = 0f
             smoothGy = 9.80665f
             smoothGz = 0f
+            lastGyroNs = 0L
             engine.syncSensorStateToNeutral(nowSec(), applyCooldown = false)
         }
     }
@@ -92,11 +97,17 @@ class BuffySensorController(
         rotSensor?.let {
             attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
         }
+        gravitySensor?.let {
+            attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
+        }
+        gyroSensor?.let {
+            attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
+        }
         accelSensor?.let {
             attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) || attached
         }
         linearAccelSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            attached = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         if (orientationListener.canDetectOrientation()) {
             orientationListener.enable()
@@ -112,6 +123,9 @@ class BuffySensorController(
         if (!registered) return
         sensorManager?.unregisterListener(this)
         registered = false
+        hasRotationSample = false
+        hasGravitySample = false
+        lastGyroNs = 0L
     }
 
     fun onGyroButtonClick(
@@ -126,7 +140,6 @@ class BuffySensorController(
             userEnabled = false
             stop()
             engine.resetSensors()
-            hasRotationSample = false
             smoothGamma = 0f
             onSensorStateChanged(false, false)
             onSay(Constants.MSG_GYRO_OFF, 2400L)
@@ -138,6 +151,9 @@ class BuffySensorController(
         smoothGx = 0f
         smoothGy = 9.80665f
         smoothGz = 0f
+        hasRotationSample = false
+        hasGravitySample = false
+        lastGyroNs = 0L
         engine.syncSensorStateToNeutral(nowSec(), applyCooldown = true)
         start()
         onSensorStateChanged(true, engine.sensorLive)
@@ -169,18 +185,50 @@ class BuffySensorController(
                 val deg = computeTiltDegFromScreenUp(scrUpX, scrUpY, devUpZ)
                 hasRotationSample = true
                 markLive()
-                smoothGamma += (deg - smoothGamma) * 0.24f
+                smoothGamma += (deg - smoothGamma) * 0.32f
                 engine.evaluateSensorState(smoothGamma, null, null, now)
+            }
+            Sensor.TYPE_GRAVITY -> {
+                if (event.values.size < 3) return
+                val gx = event.values[0]
+                val gy = event.values[1]
+                val gz = event.values[2]
+                if (gx.isNaN() || gy.isNaN() || gz.isNaN()) return
+                hasGravitySample = true
+                markLive()
+                val (scrGx, scrGy) = toScreenAxes(gx, gy, displayRotation)
+                lastDevUpX = gx / 9.80665f
+                lastDevUpY = gy / 9.80665f
+                if (!hasRotationSample) {
+                    val gNorm = max(1f, sqrt(scrGx * scrGx + scrGy * scrGy + gz * gz))
+                    val deg = computeTiltDegFromScreenUp(scrGx / gNorm, scrGy / gNorm, gz / gNorm)
+                    smoothGamma += (deg - smoothGamma) * 0.32f
+                    engine.evaluateSensorState(smoothGamma, null, null, now)
+                }
+            }
+            Sensor.TYPE_GYROSCOPE -> {
+                if (event.values.size < 3) return
+                val wz = event.values[2]
+                if (wz.isNaN()) return
+                markLive()
+                val dt = if (lastGyroNs > 0L) {
+                    BuffyEngine.clamp(((event.timestamp - lastGyroNs) / 1_000_000_000.0).toFloat(), 0.002f, 0.05f)
+                } else {
+                    0.016f
+                }
+                lastGyroNs = event.timestamp
+                engine.applyGyroRotationRate(wz, dt)
             }
             Sensor.TYPE_LINEAR_ACCELERATION -> {
                 if (event.values.size < 2) return
                 val lx = event.values[0]
                 val ly = event.values[1]
+                val lz = if (event.values.size >= 3 && !event.values[2].isNaN()) event.values[2] else 0f
                 if (lx.isNaN() || ly.isNaN()) return
                 markLive()
                 val (scrLx, scrLy) = toScreenAxes(lx, ly, displayRotation)
                 // Screen +X is right, sensor +Y is up -> SVG +Y is down
-                engine.applyLinearAcceleration(-scrLx, scrLy, now)
+                engine.applyLinearAcceleration(-scrLx, scrLy, now, lz)
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (event.values.size < 2) return
@@ -192,18 +240,18 @@ class BuffySensorController(
 
                 val (scrAx, scrAy) = toScreenAxes(ax, ay, displayRotation)
                 val az = if (event.values.size >= 3 && !event.values[2].isNaN()) event.values[2] else 0f
-                smoothGx += (scrAx - smoothGx) * 0.2f
-                smoothGy += (scrAy - smoothGy) * 0.2f
-                smoothGz += (az - smoothGz) * 0.2f
+                smoothGx += (scrAx - smoothGx) * 0.24f
+                smoothGy += (scrAy - smoothGy) * 0.24f
+                smoothGz += (az - smoothGz) * 0.24f
 
-                if (!hasRotationSample) {
+                if (!hasRotationSample && !hasGravitySample) {
                     val gNorm = max(1f, sqrt(smoothGx * smoothGx + smoothGy * smoothGy + smoothGz * smoothGz))
                     val deg = computeTiltDegFromScreenUp(smoothGx / gNorm, smoothGy / gNorm, smoothGz / gNorm)
                     engine.evaluateSensorState(deg, null, null, now)
                     if (linearAccelSensor == null) {
                         val linX = scrAx - smoothGx
                         val linY = scrAy - smoothGy
-                        engine.applyLinearAcceleration(-linX, linY, now)
+                        engine.applyLinearAcceleration(-linX, linY, now, az - smoothGz)
                     }
                 } else if (linearAccelSensor == null) {
                     val (gravX, gravY) = toScreenAxes(lastDevUpX * 9.80665f, lastDevUpY * 9.80665f, displayRotation)

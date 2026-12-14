@@ -55,7 +55,7 @@ object VoiceFx {
             f0Hz = Constants.VOICE_CHIRP_F0_HZ,
             f1Hz = Constants.VOICE_CHIRP_F1_HZ,
             sampleRate = sampleRate,
-            amplitude = targetPeakLinear * 0.45f
+            amplitude = targetPeakLinear * 0.22f
         )
 
         val totalLen = chirp.size + normalizedBody.size + chirp.size
@@ -100,7 +100,7 @@ object VoiceFx {
             f0Hz = Constants.VOICE_CHIRP_F0_HZ,
             f1Hz = Constants.VOICE_CHIRP_F1_HZ,
             sampleRate = sampleRate,
-            amplitude = targetPeakLinear * 0.45f
+            amplitude = targetPeakLinear * 0.22f
         )
         val combined = FloatArray(chirp.size + body.size + chirp.size)
         chirp.copyInto(combined, 0)
@@ -229,21 +229,29 @@ object VoiceFx {
         val twoPiOverSr = (2.0 * PI / sampleRate)
         for (i in input.indices) {
             val x = input[i]
-            val carrier = sin(twoPiOverSr * ringModHz * i).toFloat()
-            val ringed = x * ringDry + (x * carrier) * ringWet
-            if (i % 2 == 0) {
-                held = (ringed.coerceIn(-1f, 1f) * 127f).roundToInt() / 127f
+            val ringed = if (ringWet > 0.001f) {
+                val carrier = sin(twoPiOverSr * ringModHz * i).toFloat()
+                x * ringDry + (x * carrier) * ringWet
+            } else {
+                x
             }
-            stage1[i] = ringed * crushDry + held * crushWet
+            if (crushWet > 0.001f) {
+                if (i % 2 == 0) {
+                    held = (ringed.coerceIn(-1f, 1f) * 127f).roundToInt() / 127f
+                }
+                stage1[i] = ringed * crushDry + held * crushWet
+            } else {
+                stage1[i] = ringed
+            }
         }
 
-        // Band-limit 300..3800 Hz via cascaded 2nd-order Butterworth HP + LP biquads
+        // Clean wide vocal bandpass (120..7500 Hz) + gentle soft-limiting
         val hp = biquadFilter(stage1, sampleRate, Constants.VOICE_BP_LOW_HZ, isHighPass = true)
         val bp = biquadFilter(hp, sampleRate, Constants.VOICE_BP_HIGH_HZ, isHighPass = false)
 
         val out = FloatArray(bp.size)
         for (i in bp.indices) {
-            val s = tanh(bp[i].toDouble()).toFloat()
+            val s = (tanh(bp[i] * 0.72) / 0.72).toFloat()
             out[i] = if (s.isFinite()) s else 0f
         }
         return out

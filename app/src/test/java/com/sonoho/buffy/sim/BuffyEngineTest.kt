@@ -342,4 +342,82 @@ class BuffyEngineTest {
         engine.step(0f, 0.0)
         assertEquals(initialVy, engine.vy, 0.001f)
     }
+
+    @Test
+    fun `buffy landing directly on floor ball ejects ball sideways instead of trapping`() {
+        var bounceCalls = 0
+        val sound = object : SimSoundBridge {
+            override fun playBeep(f0: Float, f1: Float, durSec: Float, wave: SfxWave, vol: Float) = Unit
+            override fun playKick(power: Float) = Unit
+            override fun playBounce(speed: Float) { bounceCalls++ }
+        }
+        val engine = BuffyEngine(soundBridge = sound, random = Random(31))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -160f, right = 400f, top = -200f, buffyCeilY = -220f)
+        engine.toggleFootball()
+
+        // Park ball on floor directly under Buffy 1 while Buffy falls onto it
+        engine.ball.x = Constants.BUFFY_CENTER_X + engine.bxBuffy
+        engine.ball.y = engine.ballFloorY
+        engine.ball.vx = 0f
+        engine.ball.vy = 0f
+        engine.jump(1, 1f)
+        var t = 0.0
+        // Step through crouch -> jump apex -> fall down onto the ball
+        repeat(90) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+
+        val sep = abs(engine.ball.x - (Constants.BUFFY_CENTER_X + engine.bxBuffy))
+        assertTrue(
+            "Ball must escape sideways from under Buffy (sep=$sep, vx=${engine.ball.vx})",
+            sep > engine.ballRadius || abs(engine.ball.vx) > 80f
+        )
+        assertTrue("Bounce SFX should be rate-limited cleanly (bounceCalls=$bounceCalls)", bounceCalls <= 12)
+    }
+
+    @Test
+    fun `dual buffy landing on floor ball ejects ball and stacked buffys separate cleanly`() {
+        val engine = BuffyEngine(random = Random(37))
+        engine.initClock(0.0)
+        engine.bounds = Bounds(left = -180f, right = 420f, top = -220f, buffyCeilY = -240f)
+        engine.toggleFootball()
+        engine.toggleDual()
+
+        // Drop Buffy 2 directly onto ball on floor
+        engine.ball.x = Constants.BUFFY_CENTER_X + engine.b2.x
+        engine.ball.y = engine.ballFloorY
+        engine.ball.vx = 0f
+        engine.ball.vy = 0f
+        engine.b2.y = -32f
+        engine.b2.vy = 320f
+
+        var t = 0.0
+        repeat(35) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        val b2Dist = abs(engine.ball.x - (Constants.BUFFY_CENTER_X + engine.b2.x))
+        assertTrue(
+            "Ball must not remain trapped under Buffy 2 (dist=$b2Dist, vx=${engine.ball.vx})",
+            b2Dist > engine.ballRadius || abs(engine.ball.vx) > 80f
+        )
+
+        // Stack Buffy 1 directly over Buffy 2 with zero relative velocity -> must slide off & rebound
+        engine.ball.x = 360f
+        engine.ball.vx = 0f
+        engine.b2.x = 0f
+        engine.b2.y = 0f
+        engine.b2.vy = 0f
+        engine.b2.vx = 0f
+        // Place Buffy 1 via step setup: move Buffy 2 close and jump Buffy 1 onto Buffy 2
+        engine.jump(1, 0.7f)
+        repeat(60) {
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        val buffySep = abs(engine.b2.x - engine.bxBuffy) + abs(engine.b2.y - engine.y)
+        assertTrue("Stacked Dual Buffys must separate cleanly (sep=$buffySep)", buffySep >= 60f)
+    }
 }

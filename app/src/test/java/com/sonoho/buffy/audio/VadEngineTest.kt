@@ -210,4 +210,36 @@ class VadEngineTest {
         }
         assertTrue("Speech crossing calibration boundary must trigger", captured != null && captured.size >= 50 * frameSamples)
     }
+
+    @Test
+    fun `soft conversational speech triggers capture and visible micLevel meter`() {
+        val vad = VadEngine()
+        var captured: ShortArray? = null
+        var peakMeter = 0f
+        // 300ms quiet calibration
+        repeat(15) { vad.processFrame(silenceFrame()) }
+        // Conversational mic tone (amp 0.024 -> RMS ~0.017) for 800ms
+        repeat(40) { idx ->
+            val res = vad.processFrame(toneFrame(320f, 0.024f, idx))
+            if (res is VadStepResult.Listening && res.micLevel > peakMeter) {
+                peakMeter = res.micLevel
+            }
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        assertTrue("Soft conversational speech must animate micLevel ($peakMeter)", peakMeter > 0.30f)
+        assertTrue("Soft conversational speech must trigger capture", captured != null)
+    }
+
+    @Test
+    fun `manual stop flush captures active short phrase instead of dropping`() {
+        val vad = VadEngine()
+        repeat(15) { vad.processFrame(silenceFrame()) }
+        repeat(12) { idx -> vad.processFrame(toneFrame(300f, 0.05f, idx)) }
+        val flushed = vad.flushManualStop()
+        assertTrue("Manual stop should preserve spoken phrase", flushed != null && flushed.size >= 10 * frameSamples)
+    }
 }
