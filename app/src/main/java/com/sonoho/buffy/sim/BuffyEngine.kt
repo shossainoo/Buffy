@@ -571,6 +571,8 @@ class BuffyEngine(
         mode = Mode.LISTEN
         mt = 0f
         micLevel = 0f
+        voiceAmp = 0f
+        externalVoiceAmp = 0f
         touchActivity()
     }
 

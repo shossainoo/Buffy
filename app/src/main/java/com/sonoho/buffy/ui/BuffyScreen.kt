@@ -2,10 +2,6 @@ package com.sonoho.buffy.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -51,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -62,7 +57,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -99,7 +93,6 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -476,14 +469,6 @@ fun BuffyScreen(
                     } else {
                         AudioDockButton(
                             voiceState = voiceState,
-                            audioLevelProvider = {
-                                when (voiceState) {
-                                    VoiceState.LISTENING -> voice.micLevel
-                                    VoiceState.SPEAKING -> voice.voiceAmp
-                                    VoiceState.IDLE -> 0f
-                                }
-                            },
-                            frameTickProvider = { frameTickState.longValue },
                             compactWidth = isCompactWidth,
                             compactLandscape = isCompactLandscape,
                             onClick = { voice.onAudioButtonClick() },
@@ -654,8 +639,6 @@ private fun DockButton(
 @Composable
 private fun AudioDockButton(
     voiceState: VoiceState,
-    audioLevelProvider: () -> Float,
-    frameTickProvider: () -> Long,
     compactWidth: Boolean,
     compactLandscape: Boolean,
     onClick: () -> Unit,
@@ -664,6 +647,7 @@ private fun AudioDockButton(
     val palette = LocalBuffyPalette.current
     val isListening = voiceState == VoiceState.LISTENING
     val isSpeaking = voiceState == VoiceState.SPEAKING
+    val isActiveVoice = isListening || isSpeaking
 
     val activeTone = when {
         isListening -> ChildButtonTone.RED
@@ -672,33 +656,9 @@ private fun AudioDockButton(
     }
     val toneColors = childDockButtonColors(activeTone, palette.isDark)
 
-    var pulseAlphaState: State<Float>? = null
-    var pulseExpandState: State<Float>? = null
-    if (isListening || isSpeaking) {
-        val pulseTransition = rememberInfiniteTransition(label = "micPulse")
-        pulseAlphaState = pulseTransition.animateFloat(
-            initialValue = 0.55f,
-            targetValue = 0.08f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "micPulseAlpha"
-        )
-        pulseExpandState = pulseTransition.animateFloat(
-            initialValue = 1.5f,
-            targetValue = 7.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "micPulseExpand"
-        )
-    }
-
-    val bgColor = if (isListening || isSpeaking) toneColors.activeBg else toneColors.bg
-    val contentColor = if (isListening || isSpeaking) toneColors.activeContent else toneColors.content
-    val borderColor = if (isListening || isSpeaking) toneColors.activeBorder else toneColors.border
+    val bgColor = if (isActiveVoice) toneColors.activeBg else toneColors.bg
+    val contentColor = if (isActiveVoice) toneColors.activeContent else toneColors.content
+    val borderColor = if (isActiveVoice) toneColors.activeBorder else toneColors.border
 
     val minHeight = if (compactLandscape) 32.dp else if (compactWidth) 34.dp else 38.dp
     val padH = if (compactWidth) 10.dp else if (compactLandscape) 12.dp else 14.dp
@@ -706,97 +666,33 @@ private fun AudioDockButton(
     val fontSize = if (compactWidth || compactLandscape) 12.sp else 13.sp
     val iconSize = if (compactWidth) 15 else 17
 
+    val shape = RoundedCornerShape(12.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = if (isListening || isSpeaking) {
-            val haloColor = toneColors.activeBg
-            Modifier.drawBehind {
-                // Observe frameTick inside DrawScope while active so halo tracks live mic/voice level at 60fps
-                val unusedTick = frameTickProvider()
-                if (unusedTick < 0L) return@drawBehind
-                val level = audioLevelProvider().coerceIn(0f, 1f)
-                val pulseAlpha = pulseAlphaState?.value ?: 0.25f
-                val pulseExpand = pulseExpandState?.value ?: 2f
-                val expandPx = (pulseExpand + level * 5f).dp.toPx()
-                val strokePx = (2.2f + level * 2.2f).dp.toPx()
-                val haloAlpha = (pulseAlpha + level * 0.4f).coerceIn(0.2f, 0.9f)
-                val radiusPx = (12.dp.toPx() + expandPx * 0.5f)
-                drawRoundRect(
-                    color = haloColor.copy(alpha = haloAlpha),
-                    topLeft = Offset(-expandPx, -expandPx),
-                    size = Size(size.width + expandPx * 2f, size.height + expandPx * 2f),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = strokePx)
-                )
-            }
-        } else {
-            Modifier
-        }
+        modifier = Modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(1.5.dp, borderColor, shape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onDebugLongClick
+            )
+            .padding(horizontal = padH, vertical = padV)
     ) {
-        val shape = RoundedCornerShape(12.dp)
-        val interactionSource = remember { MutableInteractionSource() }
-        Box(
-            modifier = Modifier
-                .clip(shape)
-                .background(bgColor)
-                .border(1.5.dp, borderColor, shape)
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current,
-                    role = Role.Button,
-                    onClick = onClick,
-                    onLongClick = onDebugLongClick
-                )
-                .padding(horizontal = padH, vertical = padV)
+        Row(
+            modifier = Modifier.height(minHeight - padV * 2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 4.dp else 6.dp)
         ) {
-            Row(
-                modifier = Modifier.height(minHeight - padV * 2),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 4.dp else 6.dp)
-            ) {
-                MicIcon(color = contentColor, sizeDp = iconSize)
-                Text(
-                    text = stringResource(R.string.btn_audio),
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize),
-                    color = contentColor,
-                    maxLines = 1
-                )
-                if (isListening || isSpeaking) {
-                    AnimatedLevelBars(
-                        color = contentColor,
-                        audioLevelProvider = audioLevelProvider,
-                        frameTickProvider = frameTickProvider
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnimatedLevelBars(
-    color: Color,
-    audioLevelProvider: () -> Float,
-    frameTickProvider: () -> Long
-) {
-    Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp)) {
-        val tick = frameTickProvider()
-        val level = audioLevelProvider().coerceIn(0f, 1f)
-        val t = (tick % 10000L) * 0.14f
-        val barW = size.width / 5f
-        val gap = barW
-        val baseActivity = 0.25f + level * 0.75f
-        for (i in 0 until 3) {
-            val wave = 0.55f + 0.45f * sin(t + i * 1.35f)
-            val hFrac = (0.28f + 0.72f * baseActivity * wave).coerceIn(0.22f, 1f)
-            val barH = size.height * hFrac
-            val x = i * (barW + gap)
-            val y = (size.height - barH) * 0.5f
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, y),
-                size = Size(barW, barH),
-                cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
+            MicIcon(color = contentColor, sizeDp = iconSize)
+            Text(
+                text = stringResource(R.string.btn_audio),
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize),
+                color = contentColor,
+                maxLines = 1
             )
         }
     }

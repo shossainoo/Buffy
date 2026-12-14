@@ -26,13 +26,13 @@ sealed interface VadStepResult {
  */
 class VadEngine(
     private val sampleRate: Int = Constants.AUDIO_SAMPLE_RATE,
-    private val frameMs: Int = Constants.AUDIO_FRAME_MS
+    private val frameMs: Int = Constants.AUDIO_FRAME_MS,
+    private val listenTimeoutMs: Int = (Constants.VAD_LISTEN_TIMEOUT_SEC * 1000f).toInt()
 ) {
     private val noiseFloorFrames = Constants.VAD_NOISE_FLOOR_MS / frameMs // 15
-    private val startHoldFrames = Constants.VAD_START_HOLD_MS / frameMs // 4
+    private val startHoldFrames = Constants.VAD_START_HOLD_MS / frameMs // 3
     private val preRollFrames = (Constants.VAD_PRE_ROLL_MS + frameMs - 1) / frameMs // 13
     private val silenceEndMs = (Constants.VAD_SILENCE_END_SEC * 1000f).toInt() // 1050
-    private val listenTimeoutMs = (Constants.VAD_LISTEN_TIMEOUT_SEC * 1000f).toInt() // 5500
     private val hardCapSamples = (sampleRate * (Constants.VAD_HARD_CAP_MS / 1000f)).toInt()
     private val minUtteranceSamples = (sampleRate * (Constants.VAD_MIN_UTTERANCE_MS / 1000f)).toInt()
 
@@ -148,6 +148,12 @@ class VadEngine(
                 }
                 pendingStartFrames.clear()
                 pushPreRoll(frame)
+                // Slowly adapt floor downward (or track very quiet ambient noise) during 60s continuous listening
+                if (rms < noiseFloor) {
+                    noiseFloor = noiseFloor * 0.94f + rms * 0.06f
+                } else if (rms < threshold * 0.55f) {
+                    noiseFloor = noiseFloor * 0.992f + rms * 0.008f
+                }
                 if (listenElapsedMs >= listenTimeoutMs) {
                     completed = true
                     return VadStepResult.TimeoutNoSpeech
@@ -241,7 +247,11 @@ class VadEngine(
     private fun finishCapture(): VadStepResult {
         completed = true
         if (activeSpeechSamples < minUtteranceSamples || capturedSamples.isEmpty()) {
-            return VadStepResult.ShortUtteranceIgnored
+            return if (listenElapsedMs >= listenTimeoutMs) {
+                VadStepResult.TimeoutNoSpeech
+            } else {
+                VadStepResult.ShortUtteranceIgnored
+            }
         }
         return VadStepResult.UtteranceReady(capturedSamples.toShortArray())
     }

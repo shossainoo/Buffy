@@ -64,6 +64,8 @@
     <!-- Voice & Permissions -->
     <string name="msg_listening">শুনছি… কিছু বলো! 🎙️</string>
     <string name="msg_echo_speaking">শুনলাম! এবার আমি বলি 🤖</string>
+    <string name="msg_voice_timeout">১ মিনিট কোনো শব্দ না পেয়ে ভয়েস বন্ধ হলো 🎙️</string>
+    <string name="msg_voice_off">ভয়েস মোড বন্ধ হলো 🎙️</string>
     <string name="msg_mic_denied">মাইক অনুমতি ছাড়া শুনতে পারবো না 🎙️</string>
     <string name="msg_volume_zero">ভলিউম বাড়াও 🔊</string>
     <string name="msg_mic_unavailable">মাইক্রোফোন চালু করা যায়নি 🎙️</string>

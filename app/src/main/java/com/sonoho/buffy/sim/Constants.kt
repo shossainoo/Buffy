@@ -35,9 +35,10 @@ object Constants {
 
     // Sizes & Storage
     const val STORAGE_KEY_SIZES = "buffy_sz_v2"
-    const val DEFAULT_BUFFY_PX = 60
+    const val LEGACY_DEFAULT_BUFFY_PX = 60
+    const val DEFAULT_BUFFY_PX = 200
     const val MIN_BUFFY_PX = 40
-    const val MAX_BUFFY_PX = 300
+    const val MAX_BUFFY_PX = 250
     const val BUFFY_STEP_PX = 5
     const val DEFAULT_BALL_PCT = 100
     const val MIN_BALL_PCT = 60
@@ -82,7 +83,8 @@ object Constants {
     const val VAD_START_HOLD_MS = 60
     const val VAD_PRE_ROLL_MS = 250
     const val VAD_SILENCE_END_SEC = 1.05f
-    const val VAD_LISTEN_TIMEOUT_SEC = 5.5f
+    const val VAD_LISTEN_TIMEOUT_SEC = 60.0f
+    const val VOICE_INACTIVITY_TIMEOUT_MS = 60_000L
     const val VAD_HARD_CAP_MS = 8000
     const val VAD_MIN_UTTERANCE_MS = 180
     const val VOICE_TARGET_DBFS = -3.0f
@@ -161,6 +163,8 @@ object Constants {
     const val MSG_GYRO_DENIED = "সেন্সর অনুমতি পাওয়া যায়নি।"
     const val MSG_LISTENING = "শুনছি… কিছু বলো! 🎙️"
     const val MSG_ECHO_SPEAKING = "শুনলাম! এবার আমি বলি 🤖"
+    const val MSG_VOICE_TIMEOUT = "১ মিনিট কোনো শব্দ না পেয়ে ভয়েস বন্ধ হলো 🎙️"
+    const val MSG_VOICE_OFF = "ভয়েস মোড বন্ধ হলো 🎙️"
     const val MSG_MIC_DENIED = "মাইক অনুমতি ছাড়া শুনতে পারবো না 🎙️"
     const val MSG_VOLUME_ZERO = "ভলিউম বাড়াও 🔊"
     const val MSG_AUDIO_ZERO_INPUT = "মাইক্রোফোন থেকে কোনো শব্দ আসছে না 🎙️"

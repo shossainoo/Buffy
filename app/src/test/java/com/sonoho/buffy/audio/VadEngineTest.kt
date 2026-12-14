@@ -242,4 +242,39 @@ class VadEngineTest {
         val flushed = vad.flushManualStop()
         assertTrue("Manual stop should preserve spoken phrase", flushed != null && flushed.size >= 10 * frameSamples)
     }
+
+    @Test
+    fun `no voice for 1 minute triggers TimeoutNoSpeech while staying Listening before 60s`() {
+        val vad = VadEngine()
+        val rng = Random(42)
+        // 59.98s of ambient noise (2999 frames of 20ms) must remain Listening
+        repeat(2999) {
+            val res = vad.processFrame(noiseFrame(0.01f, rng))
+            assertTrue("Should stay Listening before 60s (frame $it got $res)", res is VadStepResult.Listening)
+        }
+        // 60.00s frame triggers TimeoutNoSpeech
+        val timeoutRes = vad.processFrame(noiseFrame(0.01f, rng))
+        assertEquals("Expected TimeoutNoSpeech at 1 minute (60s)", VadStepResult.TimeoutNoSpeech, timeoutRes)
+    }
+
+    @Test
+    fun `calibration rustle spike recovers downward so normal speech still triggers`() {
+        val vad = VadEngine()
+        val rng = Random(9)
+        var captured: ShortArray? = null
+        // Initial 300ms mic bump during tap (0.045 amp)
+        repeat(15) { vad.processFrame(noiseFrame(0.045f, rng)) }
+        // 1.5s quiet room allows adaptive downward floor recovery
+        repeat(75) { vad.processFrame(noiseFrame(0.002f, rng)) }
+        // Normal speech (0.055 amp -> RMS ~0.039) for 800ms + 1.2s silence
+        repeat(40) { idx ->
+            val res = vad.processFrame(toneFrame(300f, 0.055f, idx))
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        repeat(60) {
+            val res = vad.processFrame(silenceFrame())
+            if (res is VadStepResult.UtteranceReady) captured = res.pcm
+        }
+        assertTrue("Expected adaptive floor recovery to capture normal speech", captured != null)
+    }
 }

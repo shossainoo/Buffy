@@ -37,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +58,6 @@ import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 /**
  * Single owner class managing the Buffy voice lifecycle:
@@ -109,6 +109,7 @@ class BuffyVoiceImpl(
 
     private val sessionCounter = AtomicLong(0L)
     private val stopping = AtomicBoolean(false)
+    private val hardwareLock = Any()
 
     @Volatile
     private var activeJob: Job? = null
@@ -124,8 +125,6 @@ class BuffyVoiceImpl(
     private var textToSpeech: TextToSpeech? = null
     @Volatile
     private var noisyReceiverRegistered = false
-    @Volatile
-    private var modeBStopRequested = false
 
     private val vad = VadEngine(Constants.AUDIO_SAMPLE_RATE, Constants.AUDIO_FRAME_MS)
 
@@ -171,23 +170,11 @@ class BuffyVoiceImpl(
         engine.touchActivity()
 
         when (_state.value) {
-            VoiceState.LISTENING -> {
-                if (voiceMode == VoiceMode.SPEECH && speechRecognizer != null && !modeBStopRequested) {
-                    modeBStopRequested = true
-                    runOnMain {
-                        runCatching { speechRecognizer?.stopListening() }
-                            .onFailure {
-                                Log.e(TAG, "SpeechRecognizer.stopListening failed", it)
-                                stopAndSpeakCapturedOrBabble()
-                            }
-                    }
-                    return
-                }
-                stopAndSpeakCapturedOrBabble()
-                return
-            }
+            VoiceState.LISTENING,
             VoiceState.SPEAKING -> {
                 stop()
+                soundFx.playBeep(480f, 300f, 0.08f, SfxWave.SINE, 0.03f)
+                onSay(Constants.MSG_VOICE_OFF, 2200L)
                 return
             }
             VoiceState.IDLE -> {
@@ -265,43 +252,70 @@ class BuffyVoiceImpl(
 
     private fun startModeAEchoSession(prevJob: Job? = null) {
         val mySession = sessionCounter.incrementAndGet()
-        modeBStopRequested = false
         _state.value = VoiceState.LISTENING
         micLevel = 0f
         voiceAmp = 0f
-        vad.reset()
         registerNoisyReceiver()
         engine.setVoiceListening()
         onSay(Constants.MSG_LISTENING, 6000L)
-        soundFx.playBeep(420f, 640f, 0.08f, SfxWave.SINE, 0.03f)
 
         activeJob = scope.launch(Dispatchers.IO) {
             prevJob?.cancelAndJoin()
-            // Wait briefly for start beep to finish before opening mic capture so VAD noise calibration stays clean
-            delay(115L)
-            if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
-                return@launch
+            runModeALoop(mySession, initialTurn = true)
+        }
+    }
+
+    private suspend fun runModeALoop(mySession: Long, initialTurn: Boolean) {
+        var isInitialTurn = initialTurn
+        while (currentCoroutineContext().isActive && sessionCounter.get() == mySession) {
+            _state.value = VoiceState.LISTENING
+            micLevel = 0f
+            voiceAmp = 0f
+            vad.reset()
+            registerNoisyReceiver()
+            withContext(Dispatchers.Main) {
+                if (sessionCounter.get() == mySession) {
+                    engine.setVoiceListening()
+                    onSay(Constants.MSG_LISTENING, 6000L)
+                }
             }
+            if (isInitialTurn) {
+                soundFx.playBeep(420f, 640f, 0.08f, SfxWave.SINE, 0.03f)
+                // Wait briefly for start beep to finish before opening mic capture so VAD noise calibration stays clean
+                delay(115L)
+                isInitialTurn = false
+            } else {
+                // Brief acoustic drain after Buffy finishes speaking so speaker tail doesn't re-trigger mic
+                delay(180L)
+            }
+            if (!currentCoroutineContext().isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
+                break
+            }
+
             val triedSources = HashSet<Int>()
             val handle = openAudioRecord(triedSources)
             if (handle == null) {
                 Log.e(TAG, "Failed to initialize AudioRecord")
                 withContext(Dispatchers.Main) {
-                    onSay(appContext.getString(R.string.msg_mic_unavailable), 3500L)
-                    resetToIdleIfSession(mySession)
+                    if (sessionCounter.get() == mySession) {
+                        resetToIdleIfSession(mySession)
+                        onSay(appContext.getString(R.string.msg_mic_unavailable), 3500L)
+                    }
                 }
-                return@launch
+                break
             }
-            if (!isActive || sessionCounter.get() != mySession) {
+            if (!currentCoroutineContext().isActive || sessionCounter.get() != mySession) {
                 releaseHandle(handle)
-                return@launch
+                break
             }
-            activeRecordHandle = handle
+            synchronized(hardwareLock) {
+                activeRecordHandle = handle
+            }
             triedSources.add(handle.source)
 
             var activeHandle: RecordHandle = handle
             var capturedForEcho: ShortArray? = null
-            var useBabbleFallback = false
+            var timedOutNoVoice = false
             var consecutiveZeroFrames = 0
             var sawNonZeroSample = false
 
@@ -314,16 +328,18 @@ class BuffyVoiceImpl(
                     throw IllegalStateException("AudioRecord did not enter RECORDSTATE_RECORDING")
                 }
 
-                while (isActive && sessionCounter.get() == mySession && _state.value == VoiceState.LISTENING) {
+                while (currentCoroutineContext().isActive && sessionCounter.get() == mySession && _state.value == VoiceState.LISTENING) {
                     val read = activeHandle.record.read(rawFrame, 0, rawFrame.size, AudioRecord.READ_BLOCKING)
                     if (read < 0) {
                         Log.e(TAG, "AudioRecord.read error code=$read")
-                        withContext(Dispatchers.Main) {
-                            onSay(appContext.getString(R.string.msg_mic_read_error), 3500L)
-                        }
                         releaseAudioRecord()
-                        withContext(Dispatchers.Main) { resetToIdleIfSession(mySession) }
-                        return@launch
+                        withContext(Dispatchers.Main) {
+                            if (sessionCounter.get() == mySession) {
+                                resetToIdleIfSession(mySession)
+                                onSay(appContext.getString(R.string.msg_mic_read_error), 3500L)
+                            }
+                        }
+                        return
                     }
                     if (read == 0) continue
 
@@ -337,14 +353,17 @@ class BuffyVoiceImpl(
                     }
                     if (allZero) {
                         consecutiveZeroFrames++
-                        // If initial audio source streams only bit-exact zeros for ~0.5s, fall back to alternate AudioSource
-                        if (!sawNonZeroSample && consecutiveZeroFrames >= 25) {
+                        // Release current handle before trying fallback source so single-client HALs succeed
+                        if (!sawNonZeroSample && consecutiveZeroFrames >= 25 && triedSources.size < 3) {
+                            val prevSource = activeHandle.source
+                            releaseAudioRecord()
                             val fallback = openAudioRecord(triedSources)
                             if (fallback != null) {
-                                Log.w(TAG, "Source ${activeHandle.source} produced zeros; switching to source=${fallback.source}")
-                                releaseAudioRecord()
+                                Log.w(TAG, "Source $prevSource produced zeros; switching to source=${fallback.source}")
                                 activeHandle = fallback
-                                activeRecordHandle = fallback
+                                synchronized(hardwareLock) {
+                                    activeRecordHandle = fallback
+                                }
                                 triedSources.add(fallback.source)
                                 srcRate = fallback.sampleRate
                                 rawFrame = ShortArray(max(1, (srcRate * Constants.AUDIO_FRAME_MS) / 1000))
@@ -352,16 +371,20 @@ class BuffyVoiceImpl(
                                 vad.reset()
                                 fallback.record.startRecording()
                                 continue
+                            } else {
+                                consecutiveZeroFrames = 90
                             }
                         }
                         if (consecutiveZeroFrames >= 90) { // ~1.8s of literal bit-exact zeros (privacy mute / dead HAL)
                             Log.w(TAG, "AudioRecord delivered $consecutiveZeroFrames consecutive all-zero frames")
-                            withContext(Dispatchers.Main) {
-                                onSay(Constants.MSG_AUDIO_ZERO_INPUT, 3500L)
-                            }
                             releaseAudioRecord()
-                            withContext(Dispatchers.Main) { resetToIdleIfSession(mySession) }
-                            return@launch
+                            withContext(Dispatchers.Main) {
+                                if (sessionCounter.get() == mySession) {
+                                    resetToIdleIfSession(mySession)
+                                    onSay(Constants.MSG_AUDIO_ZERO_INPUT, 3500L)
+                                }
+                            }
+                            return
                         }
                     } else {
                         sawNonZeroSample = true
@@ -386,8 +409,8 @@ class BuffyVoiceImpl(
                         }
                         VadStepResult.TimeoutNoSpeech,
                         VadStepResult.ShortUtteranceIgnored -> {
-                            Log.i(TAG, "VAD finished without full utterance: $res")
-                            useBabbleFallback = true
+                            Log.i(TAG, "No voice detected within 1 minute timeout ($res); turning voice mode off")
+                            timedOutNoVoice = true
                             break
                         }
                     }
@@ -398,10 +421,12 @@ class BuffyVoiceImpl(
                 Log.e(TAG, "AudioRecord capture error", e)
                 releaseAudioRecord()
                 withContext(Dispatchers.Main) {
-                    onSay(appContext.getString(R.string.msg_mic_read_error), 3500L)
-                    resetToIdleIfSession(mySession)
+                    if (sessionCounter.get() == mySession) {
+                        resetToIdleIfSession(mySession)
+                        onSay(appContext.getString(R.string.msg_mic_read_error), 3500L)
+                    }
                 }
-                return@launch
+                return
             } finally {
                 // Always release AudioRecord BEFORE playing!
                 if (sessionCounter.get() == mySession || activeRecordHandle === activeHandle) {
@@ -409,51 +434,44 @@ class BuffyVoiceImpl(
                 }
             }
 
-            if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
-                return@launch
+            if (!currentCoroutineContext().isActive || sessionCounter.get() != mySession) {
+                break
+            }
+            if (timedOutNoVoice) {
+                soundFx.playBeep(480f, 300f, 0.08f, SfxWave.SINE, 0.03f)
+                withContext(Dispatchers.Main) {
+                    if (sessionCounter.get() == mySession) {
+                        resetToIdleIfSession(mySession)
+                        onSay(Constants.MSG_VOICE_TIMEOUT, 3500L)
+                    }
+                }
+                break
             }
 
-            val resultAndLine = if (capturedForEcho != null) {
-                val fx = VoiceFx.process(capturedForEcho)
-                fx to Constants.MSG_ECHO_SPEAKING
-            } else if (useBabbleFallback) {
-                val babble = BabbleSynth.synthesize()
-                val line = Constants.BUFFY_TALK_MESSAGES[Random.nextInt(Constants.BUFFY_TALK_MESSAGES.size)]
-                babble to line
-            } else {
-                return@launch
-            }
-
-            playVoiceResult(resultAndLine.first, resultAndLine.second, mySession)
+            val pcm = capturedForEcho ?: break
+            val fx = VoiceFx.process(pcm)
+            val keepListening = playVoiceResult(
+                fx = fx,
+                bubbleLine = Constants.MSG_ECHO_SPEAKING,
+                sessionId = mySession,
+                continueListeningAfter = true
+            )
+            if (!keepListening) break
         }
     }
 
-    private fun stopAndSpeakCapturedOrBabble() {
-        val prevJob = activeJob
-        val mySession = sessionCounter.incrementAndGet()
-        modeBStopRequested = false
-        activeJob = scope.launch(Dispatchers.IO) {
-            prevJob?.cancelAndJoin()
-            releaseAudioRecord()
-            destroySpeechRecognizerOnMain()
-
-            val flushed = vad.flushManualStop()
-            val (fx, line) = if (flushed != null) {
-                VoiceFx.process(flushed) to Constants.MSG_ECHO_SPEAKING
-            } else {
-                val babble = BabbleSynth.synthesize()
-                val talkLine = Constants.BUFFY_TALK_MESSAGES[Random.nextInt(Constants.BUFFY_TALK_MESSAGES.size)]
-                babble to talkLine
-            }
-            playVoiceResult(fx, line, mySession)
-        }
-    }
-
-    private suspend fun playVoiceResult(fx: VoiceFxResult, bubbleLine: String, sessionId: Long) {
-        if (sessionCounter.get() != sessionId) return
+    private suspend fun playVoiceResult(
+        fx: VoiceFxResult,
+        bubbleLine: String,
+        sessionId: Long,
+        continueListeningAfter: Boolean = false
+    ): Boolean {
+        if (sessionCounter.get() != sessionId) return false
         if (fx.pcm.isEmpty()) {
-            withContext(Dispatchers.Main) { resetToIdleIfSession(sessionId) }
-            return
+            if (!continueListeningAfter) {
+                withContext(Dispatchers.Main) { resetToIdleIfSession(sessionId) }
+            }
+            return continueListeningAfter && sessionCounter.get() == sessionId
         }
         _state.value = VoiceState.SPEAKING
         micLevel = 0f
@@ -467,8 +485,12 @@ class BuffyVoiceImpl(
                 }
             }
             delay((Constants.VOICE_MUTED_ANIM_SEC * 1000L).toLong())
+            if (continueListeningAfter && sessionCounter.get() == sessionId && _state.value == VoiceState.SPEAKING) {
+                voiceAmp = 0f
+                return true
+            }
             withContext(Dispatchers.Main) { resetToIdleIfSession(sessionId) }
-            return
+            return false
         }
 
         if (muted) {
@@ -478,18 +500,24 @@ class BuffyVoiceImpl(
                 }
             }
             delay((Constants.VOICE_MUTED_ANIM_SEC * 1000L).toLong())
+            if (continueListeningAfter && sessionCounter.get() == sessionId && _state.value == VoiceState.SPEAKING) {
+                voiceAmp = 0f
+                return true
+            }
             withContext(Dispatchers.Main) { resetToIdleIfSession(sessionId) }
-            return
+            return false
         }
 
         val focusResult = requestTransientFocus()
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             Log.e(TAG, "AudioFocus request denied result=$focusResult")
             withContext(Dispatchers.Main) {
-                onSay(appContext.getString(R.string.msg_audio_focus_denied), 3500L)
-                resetToIdleIfSession(sessionId)
+                if (sessionCounter.get() == sessionId) {
+                    resetToIdleIfSession(sessionId)
+                    onSay(appContext.getString(R.string.msg_audio_focus_denied), 3500L)
+                }
             }
-            return
+            return false
         }
 
         withContext(Dispatchers.Main) {
@@ -498,10 +526,10 @@ class BuffyVoiceImpl(
             }
         }
 
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             var completedNormally = false
             try {
-                if (sessionCounter.get() != sessionId) return@withContext
+                if (sessionCounter.get() != sessionId) return@withContext false
                 val pcmBytes = fx.pcm.size * 2
                 var track = if (pcmBytes <= MAX_STATIC_TRACK_BYTES) {
                     buildStaticTrack(pcmBytes)
@@ -517,19 +545,28 @@ class BuffyVoiceImpl(
                     }
                     playStreamTrack(track, fx, focusResult, sessionId)
                 }
-                completedNormally = isActive && sessionCounter.get() == sessionId
+                completedNormally = isActive && sessionCounter.get() == sessionId && _state.value == VoiceState.SPEAKING
+                completedNormally
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Throwable) {
                 Log.e(TAG, "AudioTrack playback failed", e)
                 withContext(Dispatchers.Main) {
-                    onSay(appContext.getString(R.string.msg_playback_error), 3500L)
+                    if (sessionCounter.get() == sessionId) {
+                        resetToIdleIfSession(sessionId)
+                        onSay(appContext.getString(R.string.msg_playback_error), 3500L)
+                    }
                 }
+                false
             } finally {
                 releaseAudioTrack(forceInterrupt = !completedNormally)
                 abandonFocus()
-                withContext(Dispatchers.Main) {
-                    resetToIdleIfSession(sessionId)
+                if (completedNormally && continueListeningAfter && sessionCounter.get() == sessionId) {
+                    voiceAmp = 0f
+                } else {
+                    withContext(Dispatchers.Main) {
+                        resetToIdleIfSession(sessionId)
+                    }
                 }
             }
         }
@@ -600,7 +637,9 @@ class BuffyVoiceImpl(
         focusResult: Int,
         sessionId: Long
     ) {
-        activeTrack = track
+        synchronized(hardwareLock) {
+            activeTrack = track
+        }
         var writtenTotal = 0
         while (writtenTotal < fx.pcm.size) {
             val w = track.write(fx.pcm, writtenTotal, fx.pcm.size - writtenTotal)
@@ -620,15 +659,24 @@ class BuffyVoiceImpl(
 
         val totalFrames = fx.pcm.size
         val durationMs = ((totalFrames.toFloat() / Constants.AUDIO_SAMPLE_RATE) * 1000f).toLong()
-        val maxWaitMs = durationMs + 450L
+        val maxWaitMs = durationMs + 350L
         val startMs = System.currentTimeMillis()
+        var lastHead = -1
+        var lastAdvanceMs = 0L
 
         while (sessionCounter.get() == sessionId && _state.value == VoiceState.SPEAKING) {
             val head = track.playbackHeadPosition
             val elapsedMs = System.currentTimeMillis() - startMs
+            if (head != lastHead) {
+                lastHead = head
+                lastAdvanceMs = elapsedMs
+            }
             val elapsedFrames = ((elapsedMs * Constants.AUDIO_SAMPLE_RATE) / 1000L).toInt()
             val effectiveHead = if (head > 0) head else elapsedFrames
-            if (head >= totalFrames || elapsedMs > maxWaitMs) {
+            if (head >= totalFrames ||
+                elapsedMs > maxWaitMs ||
+                (elapsedMs >= durationMs + 90L && head > 0 && (elapsedMs - lastAdvanceMs) >= 100L)
+            ) {
                 break
             }
             val envIdx = (effectiveHead / Constants.AUDIO_FRAME_SAMPLES)
@@ -650,7 +698,9 @@ class BuffyVoiceImpl(
         focusResult: Int,
         sessionId: Long
     ) {
-        activeTrack = track
+        synchronized(hardwareLock) {
+            activeTrack = track
+        }
         track.setVolume(if (muted) 0f else 1.0f)
         track.play()
 
@@ -694,80 +744,138 @@ class BuffyVoiceImpl(
     /**
      * Optional Mode B "Speech": SpeechRecognizer (prefer on-device on API 33+)
      * -> bubble transcript -> TTS synthesizeToFile -> VoiceFx -> AudioTrack.
-     * Falls back automatically to Mode A Echo on any error.
+     * Remains active across turns and turns off after 1 minute of no voice;
+     * falls back automatically to Mode A Echo on recognizer failure.
      */
     private fun startModeBSpeechSession(prevJob: Job? = null) {
         val mySession = sessionCounter.incrementAndGet()
-        modeBStopRequested = false
         _state.value = VoiceState.LISTENING
         micLevel = 0f
         voiceAmp = 0f
         registerNoisyReceiver()
         engine.setVoiceListening()
         onSay(Constants.MSG_LISTENING, 6000L)
-        soundFx.playBeep(420f, 640f, 0.1f, SfxWave.SINE, 0.04f)
+        soundFx.playBeep(420f, 640f, 0.08f, SfxWave.SINE, 0.03f)
 
         activeJob = scope.launch {
             prevJob?.cancelAndJoin()
-            if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
-                return@launch
-            }
-            val defaultTag = Locale.getDefault().toLanguageTag()
-            var lastPartial: String? = null
-            var transcript = recognizeSpeechSuspend("bn-BD") { partial ->
-                lastPartial = partial
-                if (sessionCounter.get() == mySession) {
-                    onSay(partial, 3000L)
+            delay(115L)
+            var lastVoiceAtMs = System.nanoTime() / 1_000_000L
+            var consecutiveEmptyTurns = 0
+
+            while (isActive && sessionCounter.get() == mySession) {
+                val nowMs = System.nanoTime() / 1_000_000L
+                if (nowMs - lastVoiceAtMs >= Constants.VOICE_INACTIVITY_TIMEOUT_MS) {
+                    soundFx.playBeep(480f, 300f, 0.08f, SfxWave.SINE, 0.03f)
+                    withContext(Dispatchers.Main) {
+                        if (sessionCounter.get() == mySession) {
+                            resetToIdleIfSession(mySession)
+                            onSay(Constants.MSG_VOICE_TIMEOUT, 3500L)
+                        }
+                    }
+                    break
                 }
-            }
-            if (transcript.isNullOrBlank() &&
-                lastPartial.isNullOrBlank() &&
-                sessionCounter.get() == mySession &&
-                _state.value == VoiceState.LISTENING &&
-                defaultTag != "bn-BD"
-            ) {
-                destroySpeechRecognizerOnMain()
-                transcript = recognizeSpeechSuspend(defaultTag) { partial ->
+
+                _state.value = VoiceState.LISTENING
+                micLevel = 0f
+                voiceAmp = 0f
+                withContext(Dispatchers.Main) {
+                    if (sessionCounter.get() == mySession) {
+                        engine.setVoiceListening()
+                        onSay(Constants.MSG_LISTENING, 6000L)
+                    }
+                }
+
+                val useOnDevice = Build.VERSION.SDK_INT >= 33 &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+                if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                    Log.w(TAG, "Mode B SpeechRecognizer unavailable; switching to Mode A Echo")
+                    withContext(Dispatchers.IO) {
+                        runModeALoop(mySession, initialTurn = false)
+                    }
+                    break
+                }
+
+                val defaultTag = Locale.getDefault().toLanguageTag()
+                var lastPartial: String? = null
+                var transcript = recognizeSpeechSuspend("bn-BD") { partial ->
                     lastPartial = partial
+                    lastVoiceAtMs = System.nanoTime() / 1_000_000L
                     if (sessionCounter.get() == mySession) {
                         onSay(partial, 3000L)
                     }
                 }
-            }
-            destroySpeechRecognizerOnMain()
-
-            if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
-                return@launch
-            }
-            if (transcript.isNullOrBlank()) {
-                transcript = lastPartial
-            }
-            if (transcript.isNullOrBlank()) {
-                Log.w(TAG, "Mode B SpeechRecognizer unavailable or empty; falling back to Mode A Echo")
-                withContext(Dispatchers.Main) {
-                    if (sessionCounter.get() == mySession) {
-                        startModeAEchoSession()
+                if (transcript.isNullOrBlank() &&
+                    lastPartial.isNullOrBlank() &&
+                    sessionCounter.get() == mySession &&
+                    _state.value == VoiceState.LISTENING &&
+                    defaultTag != "bn-BD"
+                ) {
+                    destroySpeechRecognizerOnMain()
+                    transcript = recognizeSpeechSuspend(defaultTag) { partial ->
+                        lastPartial = partial
+                        lastVoiceAtMs = System.nanoTime() / 1_000_000L
+                        if (sessionCounter.get() == mySession) {
+                            onSay(partial, 3000L)
+                        }
                     }
                 }
-                return@launch
-            }
+                destroySpeechRecognizerOnMain()
 
-            withContext(Dispatchers.Main) {
-                if (sessionCounter.get() == mySession) {
-                    onSay(transcript, 4500L)
+                if (!isActive || sessionCounter.get() != mySession || _state.value != VoiceState.LISTENING) {
+                    break
                 }
-            }
+                if (transcript.isNullOrBlank()) {
+                    transcript = lastPartial
+                }
+                if (transcript.isNullOrBlank()) {
+                    consecutiveEmptyTurns++
+                    val elapsedSinceVoice = (System.nanoTime() / 1_000_000L) - lastVoiceAtMs
+                    if (elapsedSinceVoice >= Constants.VOICE_INACTIVITY_TIMEOUT_MS) {
+                        soundFx.playBeep(480f, 300f, 0.08f, SfxWave.SINE, 0.03f)
+                        withContext(Dispatchers.Main) {
+                            if (sessionCounter.get() == mySession) {
+                                resetToIdleIfSession(mySession)
+                                onSay(Constants.MSG_VOICE_TIMEOUT, 3500L)
+                            }
+                        }
+                        break
+                    }
+                    if (consecutiveEmptyTurns >= 2) {
+                        Log.w(TAG, "Mode B SpeechRecognizer unavailable or repeatedly empty; falling back to Mode A Echo")
+                        withContext(Dispatchers.IO) {
+                            runModeALoop(mySession, initialTurn = false)
+                        }
+                        break
+                    }
+                    delay(150L)
+                    continue
+                }
 
-            val ttsPcm = synthesizeTtsToPcm(transcript)
-            if (ttsPcm == null || ttsPcm.isEmpty()) {
-                Log.w(TAG, "Mode B TTS synth failed; falling back to babble")
-                val babble = BabbleSynth.synthesize()
-                playVoiceResult(babble, transcript, mySession)
-                return@launch
-            }
+                consecutiveEmptyTurns = 0
+                lastVoiceAtMs = System.nanoTime() / 1_000_000L
+                withContext(Dispatchers.Main) {
+                    if (sessionCounter.get() == mySession) {
+                        onSay(transcript, 4500L)
+                    }
+                }
 
-            val fx = VoiceFx.process(ttsPcm)
-            playVoiceResult(fx, transcript, mySession)
+                val ttsPcm = synthesizeTtsToPcm(transcript)
+                val fx = if (ttsPcm != null && ttsPcm.isNotEmpty()) {
+                    VoiceFx.process(ttsPcm)
+                } else {
+                    Log.w(TAG, "Mode B TTS synth failed; falling back to babble")
+                    BabbleSynth.synthesize()
+                }
+                val keepListening = playVoiceResult(
+                    fx = fx,
+                    bubbleLine = transcript,
+                    sessionId = mySession,
+                    continueListeningAfter = true
+                )
+                lastVoiceAtMs = System.nanoTime() / 1_000_000L
+                if (!keepListening) break
+            }
         }
     }
 
@@ -1025,8 +1133,11 @@ class BuffyVoiceImpl(
     }
 
     private fun releaseAudioRecord() {
-        val handle = activeRecordHandle ?: return
-        activeRecordHandle = null
+        val handle = synchronized(hardwareLock) {
+            val h = activeRecordHandle
+            activeRecordHandle = null
+            h
+        } ?: return
         releaseHandle(handle)
     }
 
@@ -1041,8 +1152,11 @@ class BuffyVoiceImpl(
     }
 
     private fun releaseAudioTrack(forceInterrupt: Boolean) {
-        val track = activeTrack ?: return
-        activeTrack = null
+        val track = synchronized(hardwareLock) {
+            val t = activeTrack
+            activeTrack = null
+            t
+        } ?: return
         runCatching {
             if (forceInterrupt && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                 track.pause()
@@ -1122,7 +1236,6 @@ class BuffyVoiceImpl(
     private fun resetToIdle() {
         micLevel = 0f
         voiceAmp = 0f
-        modeBStopRequested = false
         _state.value = VoiceState.IDLE
         unregisterNoisyReceiver()
         runOnMain { engine.endVoiceSession() }

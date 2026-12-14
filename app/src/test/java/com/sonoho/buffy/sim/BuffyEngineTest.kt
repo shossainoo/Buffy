@@ -420,4 +420,53 @@ class BuffyEngineTest {
         val buffySep = abs(engine.b2.x - engine.bxBuffy) + abs(engine.b2.y - engine.y)
         assertTrue("Stacked Dual Buffys must separate cleanly (sep=$buffySep)", buffySep >= 60f)
     }
+
+    @Test
+    fun `default buffy size is 200px and max size clamps to 250px`() {
+        val engine = BuffyEngine()
+        assertEquals(200, Constants.DEFAULT_BUFFY_PX)
+        assertEquals(250, Constants.MAX_BUFFY_PX)
+        assertEquals(200, engine.curBuffyPx)
+
+        engine.applySizes(300, 100)
+        assertEquals(250, engine.curBuffyPx)
+
+        engine.applySizes(20, 100)
+        assertEquals(40, engine.curBuffyPx)
+    }
+
+    @Test
+    fun `continuous voice mode re-enters listen and prevents auto-sleep while active`() {
+        val engine = BuffyEngine(random = Random(51))
+        engine.initClock(0.0)
+        engine.setVoiceListening()
+        assertEquals(Mode.LISTEN, engine.mode)
+
+        var t = 0.0
+        repeat(940) { // > 15s while listening
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(Mode.LISTEN, engine.mode)
+
+        engine.setVoiceSpeaking("echo", isMuted = false)
+        assertEquals(Mode.TALK, engine.mode)
+        engine.updateVoiceOutputAmplitude(0.8f)
+        t += 0.016
+        engine.step(0.016f, t)
+        assertTrue(engine.voiceAmp > 0f)
+
+        engine.setVoiceListening()
+        assertEquals(Mode.LISTEN, engine.mode)
+        assertEquals(0f, engine.voiceAmp, 0.001f)
+
+        engine.endVoiceSession()
+        assertEquals(Mode.IDLE, engine.mode)
+
+        repeat(650) { // > 10s idle -> auto-sleep resumes
+            t += 0.016
+            engine.step(0.016f, t)
+        }
+        assertEquals(Mode.SLEEP, engine.mode)
+    }
 }

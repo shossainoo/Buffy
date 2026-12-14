@@ -215,6 +215,7 @@ class MainActivity : ComponentActivity() {
         )
 
         lifecycleScope.launch {
+            preferences.migrateIfNeeded()
             val saved = preferences.settingsFlow.first()
             buffyPxState = saved.buffyPx
             ballPctState = saved.ballPct

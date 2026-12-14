@@ -44,7 +44,7 @@ class StageMetrics {
     var canvasHeightPx: Float = 0f
     var wrapLeftPx: Float = 0f
     var wrapTopPx: Float = 0f
-    var wrapSizePx: Float = 60f
+    var wrapSizePx: Float = Constants.DEFAULT_BUFFY_PX.toFloat()
     var scale: Float = 1f
 
     fun update(widthPx: Float, heightPx: Float, buffySizePx: Float, marginPx: Float): Bounds {
@@ -153,22 +153,24 @@ fun BuffyCanvas(
             translate(metrics.wrapLeftPx, metrics.wrapTopPx)
             scale(metrics.scale, metrics.scale, pivot = Offset.Zero)
         }) {
-            // Audio listening / speaking stage aura & wave bars behind/above Buffy
+            // Voice input/output wave animation strictly on Buffy's sides (never on the button)
             if (mode == Mode.LISTEN) {
-                drawListeningIndicator(
+                drawVoiceSideIndicator(
                     cx = Constants.BUFFY_CENTER_X + pose.bx,
                     cy = Constants.BUFFY_CENTER_Y + pose.by,
                     tick = unusedTick,
-                    micLevel = listenLevel,
-                    ringColor = palette.listeningRed
+                    level = listenLevel,
+                    color = palette.listeningRed,
+                    isInput = true
                 )
             } else if (mode == Mode.TALK) {
-                drawSpeakingIndicator(
+                drawVoiceSideIndicator(
                     cx = Constants.BUFFY_CENTER_X + pose.bx,
                     cy = Constants.BUFFY_CENTER_Y + pose.by,
                     tick = unusedTick,
-                    voiceAmp = talkLevel,
-                    ringColor = palette.body
+                    level = talkLevel,
+                    color = palette.body,
+                    isInput = false
                 )
             }
             // Floor shadows
@@ -545,66 +547,58 @@ private fun DrawScope.drawFootball(
     }
 }
 
-private fun DrawScope.drawListeningIndicator(
+private fun DrawScope.drawVoiceSideIndicator(
     cx: Float,
     cy: Float,
     tick: Long,
-    micLevel: Float,
-    ringColor: Color
+    level: Float,
+    color: Color,
+    isInput: Boolean
 ) {
-    val phase = ((tick % 120L) / 120f)
-    val level = micLevel.coerceIn(0f, 1f)
-    for (ringIdx in 0..1) {
-        val p = (phase + ringIdx * 0.5f) % 1f
-        val radius = 84f + p * 34f + level * 18f
-        val alpha = (1f - p) * (0.28f + level * 0.42f)
-        drawCircle(
-            color = ringColor.copy(alpha = alpha.coerceIn(0f, 0.75f)),
-            radius = radius,
-            center = Offset(cx, cy),
-            style = Stroke(width = 2.6f + level * 2.4f)
+    val lvl = level.coerceIn(0f, 1f)
+    val centerY = cy - 10f
+    val t = (tick % 10000L) * 0.14f
+    val rawPhase = (tick % 75L) / 75f
+    val phase = if (isInput) (1f - rawPhase) else rawPhase
+
+    val barCount = 4
+    val barWidth = 4.6f
+    val gap = 3.8f
+    val innerOffset = 88f
+
+    for (side in intArrayOf(-1, 1)) {
+        for (i in 0 until barCount) {
+            val profile = when (i) {
+                0 -> 1.0f
+                1 -> 0.85f
+                2 -> 0.65f
+                else -> 0.45f
+            }
+            val wavePhase = if (isInput) (t + i * 0.95f) else (t - i * 0.95f)
+            val wave = 0.56f + 0.44f * sin(wavePhase)
+            val activity = (if (isInput) 0.20f else 0.16f) + lvl * 0.82f
+            val h = 8f + 38f * activity * profile * wave
+            val xCenter = cx + side * (innerOffset + i * (barWidth + gap) + barWidth * 0.5f)
+            val barAlpha = (0.48f + lvl * 0.46f).coerceIn(0.35f, 0.95f)
+            drawRoundRect(
+                color = color.copy(alpha = barAlpha),
+                topLeft = Offset(xCenter - barWidth * 0.5f, centerY - h * 0.5f),
+                size = Size(barWidth, h),
+                cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
+            )
+        }
+
+        val arcRadius = 30f + phase * 5.5f + lvl * 4f
+        val arcCx = cx + side * 90f
+        val arcAlpha = (1f - rawPhase) * (0.28f + lvl * 0.55f)
+        drawArc(
+            color = color.copy(alpha = arcAlpha.coerceIn(0f, 0.85f)),
+            startAngle = if (side > 0) -36f else 144f,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(arcCx - arcRadius, centerY - arcRadius),
+            size = Size(arcRadius * 2f, arcRadius * 2f),
+            style = Stroke(width = 2.5f + lvl * 1.4f, cap = StrokeCap.Round)
         )
     }
-
-    // 5 animated sound-input bars floating cleanly above Buffy
-    val barCount = 5
-    val barWidth = 5.5f
-    val gap = 5.5f
-    val totalW = barCount * barWidth + (barCount - 1) * gap
-    val startX = cx - totalW * 0.5f
-    val baseY = cy - 92f
-    val t = (tick % 10000L) * 0.13f
-    for (i in 0 until barCount) {
-        val distCenter = kotlin.math.abs(i - 2)
-        val centerWeight = 1f - distCenter * 0.18f
-        val wave = 0.55f + 0.45f * sin(t + i * 1.15f)
-        val amp = (0.18f + level * 0.82f) * centerWeight * wave
-        val h = 7f + amp * 22f
-        val x = startX + i * (barWidth + gap)
-        drawRoundRect(
-            color = ringColor.copy(alpha = (0.55f + level * 0.4f).coerceIn(0f, 0.95f)),
-            topLeft = Offset(x, baseY - h * 0.5f),
-            size = Size(barWidth, h),
-            cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
-        )
-    }
-}
-
-private fun DrawScope.drawSpeakingIndicator(
-    cx: Float,
-    cy: Float,
-    tick: Long,
-    voiceAmp: Float,
-    ringColor: Color
-) {
-    val level = voiceAmp.coerceIn(0f, 1f)
-    val phase = ((tick % 90L) / 90f)
-    val radius = 84f + phase * 26f + level * 14f
-    val alpha = (1f - phase) * (0.22f + level * 0.35f)
-    drawCircle(
-        color = ringColor.copy(alpha = alpha.coerceIn(0f, 0.7f)),
-        radius = radius,
-        center = Offset(cx, cy),
-        style = Stroke(width = 2.4f + level * 2f)
-    )
 }
